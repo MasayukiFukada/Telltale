@@ -3,8 +3,8 @@ docs/tmp/
 
 # Build artifacts and binaries
 bin/
-telltale
-telltaled
+/telltale
+/telltaled
 *.test
 coverage.out
 
