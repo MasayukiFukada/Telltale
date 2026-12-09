@@ -13,7 +13,7 @@ static constexpr uint8_t VERSION_V1          = 0x01;
 static constexpr size_t  CMD_FRAME_SIZE      = 12;
 static constexpr size_t  EVT_FRAME_SIZE      = 6;
 static constexpr uint8_t MAX_SAFE_BRIGHTNESS = 204;  // 80% of 255
-static constexpr uint8_t DEFAULT_BRIGHTNESS  = 160;
+static constexpr uint8_t DEFAULT_BRIGHTNESS  = 96;
 static constexpr uint16_t MAX_POWER_MV       = 5000;
 static constexpr uint16_t MAX_POWER_MA       = 300;  // 1.5W thermal protection cap
 

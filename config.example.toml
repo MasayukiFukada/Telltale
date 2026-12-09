@@ -9,7 +9,7 @@ mac = ""
 # Transport backend ("ble" in v1)
 transport = "ble"
 # LED brightness (0-255). Clamped at 204 (80%) and capped at 300mA on firmware to protect WS2812C LEDs from overheating.
-brightness = 160
+brightness = 96
 
 [ble]
 # Require BLE pairing/bonding before accepting commands (recommended for security)

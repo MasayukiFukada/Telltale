@@ -20,7 +20,7 @@ func defaultConfig() Config {
 		Device: DeviceConfig{
 			Name:       "Telltale-Atom",
 			Transport:  "ble",
-			Brightness: 160,
+			Brightness: 96,
 		},
 		BLE: BLEConfig{
 			RequireBonding:     true,

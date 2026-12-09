@@ -9,9 +9,9 @@ namespace {
 constexpr uint8_t LED_PIN = 27;
 constexpr uint8_t BTN_PIN = 39;
 constexpr uint8_t NUM_LEDS = 25;
-constexpr uint32_t DEBOUNCE_MS = 30;
-constexpr uint32_t SHORT_PRESS_MIN_MS = 50;
+constexpr uint32_t DEBOUNCE_MS = 20;
 constexpr uint32_t LONG_PRESS_MS = 800;
+constexpr uint32_t LED_REFRESH_MS = 20;
 constexpr size_t RX_QUEUE_CAP = 8;
 
 struct RawRxPacket {
@@ -65,14 +65,14 @@ constexpr PreviewPreset PREVIEW_PRESETS[] = {
 constexpr size_t PREVIEW_COUNT = sizeof(PREVIEW_PRESETS) / sizeof(PREVIEW_PRESETS[0]);
 
 class ServerCallbacks : public NimBLEServerCallbacks {
-    void onConnect(NimBLEServer* /*pServer*/) override {
+    void onConnect(NimBLEServer* /*pServer*/, NimBLEConnInfo& /*connInfo*/) override {
         portENTER_CRITICAL(&g_mux);
         g_bleConnected = true;
         g_connectEventPending = true;
         portEXIT_CRITICAL(&g_mux);
     }
 
-    void onDisconnect(NimBLEServer* /*pServer*/) override {
+    void onDisconnect(NimBLEServer* /*pServer*/, NimBLEConnInfo& /*connInfo*/, int /*reason*/) override {
         portENTER_CRITICAL(&g_mux);
         g_bleConnected = false;
         g_disconnectEventPending = true;
@@ -82,8 +82,8 @@ class ServerCallbacks : public NimBLEServerCallbacks {
 };
 
 class RxCallbacks : public NimBLECharacteristicCallbacks {
-    void onWrite(NimBLECharacteristic* pCharacteristic) override {
-        std::string val = pCharacteristic->getValue();
+    void onWrite(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& /*connInfo*/) override {
+        NimBLEAttValue val = pCharacteristic->getValue();
         portENTER_CRITICAL(&g_mux);
         if (g_rxCount < RX_QUEUE_CAP) {
             RawRxPacket& pkt = g_rxQueue[g_rxTail];
@@ -272,12 +272,13 @@ void handleButton(uint32_t nowMs) {
         if (stablePressed) {
             pressStartMs = nowMs;
             longFired = false;
-        } else if (!longFired && (nowMs - pressStartMs) >= SHORT_PRESS_MIN_MS) {
+        } else if (!longFired) {
             if (g_bleConnected) {
                 sendEventNotify(telltale::EVENT_BUTTON_SHORT, 0, telltale::STATUS_OK);
             } else {
                 g_previewIndex = (g_previewIndex + 1) % (PREVIEW_COUNT + 1);
             }
+            Serial.printf("[BTN] short press (ble=%d preview=%u)\n", g_bleConnected ? 1 : 0, g_previewIndex);
         }
     }
 
@@ -288,6 +289,7 @@ void handleButton(uint32_t nowMs) {
         } else {
             g_previewIndex = 0;
         }
+        Serial.printf("[BTN] long press (ble=%d)\n", g_bleConnected ? 1 : 0);
     }
 }
 
@@ -368,16 +370,22 @@ void setup() {
 
     NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
     adv->addServiceUUID(telltale::SERVICE_UUID);
-    adv->setScanResponse(true);
+    adv->setName("Telltale-Atom");
+    adv->enableScanResponse(true);
     NimBLEDevice::startAdvertising();
 
     Serial.println("[Telltale] Atom Matrix BLE GATT ready");
+    Serial.flush();
 }
 
 void loop() {
+    static uint32_t lastLedUpdateMs = 0;
     uint32_t nowMs = millis();
     processPendingBleEvents(nowMs);
     handleButton(nowMs);
-    updateLeds(nowMs);
-    delay(20);
+    if ((nowMs - lastLedUpdateMs) >= LED_REFRESH_MS) {
+        lastLedUpdateMs = nowMs;
+        updateLeds(nowMs);
+    }
+    delay(5);
 }
