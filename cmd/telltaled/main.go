@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 
+	bletransport "telltale/internal/features/ble-transport"
+	dbusmonitor "telltale/internal/features/dbus-monitor"
 	"telltale/internal/features/notify"
 	ruleeval "telltale/internal/features/rule-eval"
 	"telltale/internal/shared/protocol"
@@ -29,10 +31,6 @@ func run() error {
 	configFlag := flag.String("config", "", "path to config.toml")
 	dryRun := flag.Bool("dry-run", false, "log protocol frames instead of connecting via BLE")
 	flag.Parse()
-
-	if !*dryRun {
-		return fmt.Errorf("BLE transport is scheduled for Phase 3; run with --dry-run to test rule engine and Unix socket")
-	}
 
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
@@ -53,19 +51,68 @@ func run() error {
 	}
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	transport := newLogTransport(logger)
-	defer transport.Close()
-
-	state := &daemonState{
-		cfg:       cfg,
-		queue:     ruleeval.NewQueue(),
-		transport: transport,
-		logger:    logger,
-		nowFn:     time.Now,
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	state := &daemonState{
+		cfg:         cfg,
+		queue:       ruleeval.NewQueue(),
+		logger:      logger,
+		nowFn:       time.Now,
+		syncTrigger: make(chan struct{}, 1),
+	}
+
+	var transport protocol.Transport
+	var bleTr *bletransport.BlueZTransport
+	if *dryRun {
+		transport = newLogTransport(logger)
+	} else {
+		bleTr = bletransport.NewBlueZTransport(bletransport.Options{
+			DeviceName:        cfg.Device.Name,
+			DeviceMAC:         cfg.Device.MAC,
+			RequireBonding:    cfg.BLE.RequireBonding,
+			ReconnectInitial:  time.Duration(cfg.BLE.ReconnectInitialMs) * time.Millisecond,
+			ReconnectMax:      time.Duration(cfg.BLE.ReconnectMaxMs) * time.Millisecond,
+			HeartbeatInterval: time.Duration(cfg.BLE.HeartbeatSec) * time.Second,
+			Logger:            logger,
+			OnConnect: func() {
+				state.handleReconnect(ctx)
+			},
+			OnDisconnect: func() {
+				logger.Warn("BLE device disconnected")
+			},
+		})
+		transport = bleTr
+	}
+	state.transport = transport
+
+	var bgWg sync.WaitGroup
+	bgWg.Add(1)
+	go func() {
+		defer bgWg.Done()
+		state.runSender(ctx)
+	}()
+
+	if bleTr != nil {
+		bgWg.Add(1)
+		go func() {
+			defer bgWg.Done()
+			if err := bleTr.Run(ctx); err != nil && ctx.Err() == nil {
+				logger.Error("BLE transport loop stopped", "error", err)
+			}
+		}()
+	}
+
+	if cfg.DBus.Enabled && !*dryRun {
+		mon := dbusmonitor.NewMonitor(state.handleDesktopNotification)
+		bgWg.Add(1)
+		go func() {
+			defer bgWg.Done()
+			if err := mon.Run(ctx); err != nil && ctx.Err() == nil {
+				logger.Warn("dbus monitor unavailable; continuing with CLI only", "error", err)
+			}
+		}()
+	}
 
 	srv := notify.NewServer(sockPath, state.handleIPC)
 	errCh := make(chan error, 1)
@@ -73,18 +120,38 @@ func run() error {
 		errCh <- srv.Run(ctx)
 	}()
 
-	logger.Info("telltaled started", "mode", "dry-run", "config", cfgPath, "socket", sockPath)
+	mode := "ble"
+	if *dryRun {
+		mode = "dry-run"
+	}
+	logger.Info("telltaled started", "mode", mode, "config", cfgPath, "socket", sockPath, "dbus_enabled", cfg.DBus.Enabled && !*dryRun)
 
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 
 	eventsCh := transport.Events()
 
+	shutdown := func() {
+		_ = transport.Close()
+		done := make(chan struct{})
+		go func() {
+			bgWg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			logger.Warn("timed out waiting for background workers to exit")
+		}
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
 			logger.Info("telltaled shutting down")
-			return <-errCh
+			srvErr := <-errCh
+			shutdown()
+			return srvErr
 		case now := <-ticker.C:
 			state.handleTick(ctx, now)
 		case ev, ok := <-eventsCh:
@@ -94,6 +161,8 @@ func run() error {
 			}
 			state.handleDeviceEvent(ctx, ev)
 		case srvErr := <-errCh:
+			stop()
+			shutdown()
 			return srvErr
 		}
 	}
@@ -103,12 +172,17 @@ type daemonState struct {
 	mu           sync.Mutex
 	cfg          ruleeval.Config
 	queue        *ruleeval.Queue
+	nowFn        func() time.Time
+	pendingForce bool
+	syncInline   bool
+	syncTrigger  chan struct{}
+
+	sendMu       sync.Mutex
 	seq          uint16
 	lastFrame    [protocol.CommandFrameSize]byte
 	hasLastFrame bool
 	transport    protocol.Transport
 	logger       *slog.Logger
-	nowFn        func() time.Time
 }
 
 func (d *daemonState) now() time.Time {
@@ -118,16 +192,40 @@ func (d *daemonState) now() time.Time {
 	return time.Now()
 }
 
+func (d *daemonState) runSender(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-d.syncTrigger:
+			d.flushDisplay(ctx)
+		}
+	}
+}
+
+func (d *daemonState) triggerSync(ctx context.Context) {
+	if d.syncInline {
+		d.flushDisplay(ctx)
+		return
+	}
+	if d.syncTrigger != nil {
+		select {
+		case d.syncTrigger <- struct{}{}:
+		default:
+		}
+	}
+}
+
 func (d *daemonState) handleIPC(ctx context.Context, req notify.Request) notify.Response {
 	return d.handleIPCAt(ctx, req, d.now())
 }
 
 func (d *daemonState) handleIPCAt(ctx context.Context, req notify.Request, now time.Time) notify.Response {
 	d.mu.Lock()
-	defer d.mu.Unlock()
-
 	purged := d.queue.PurgeExpired(now)
+	needSync := purged
 
+	var resp notify.Response
 	switch req.Action {
 	case notify.ActionNotify:
 		ev := ruleeval.NotificationEvent{
@@ -140,10 +238,8 @@ func (d *daemonState) handleIPCAt(ctx context.Context, req notify.Request, now t
 		rule, ok := ruleeval.EvaluateRule(d.cfg, ev)
 		if !ok {
 			d.logger.Info("notification ignored", "source", "cli", "event", req.Event)
-			if purged {
-				d.syncDisplayLocked(ctx, now, false)
-			}
-			return notify.Response{OK: true, ActiveCount: d.queue.Len()}
+			resp = notify.Response{OK: true, ActiveCount: d.queue.Len()}
+			break
 		}
 
 		urgency := req.Urgency
@@ -170,45 +266,120 @@ func (d *daemonState) handleIPCAt(ctx context.Context, req notify.Request, now t
 			"active_count", d.queue.Len(),
 		)
 		top, hasTop := d.queue.Top()
-		forceSend := rule.TTLSec > 0 && hasTop && (req.Key == "" || top.Key == req.Key)
-		d.syncDisplayLocked(ctx, now, forceSend)
-		return notify.Response{OK: true, ActiveCount: d.queue.Len()}
+		if rule.TTLSec > 0 && hasTop && (req.Key == "" || top.Key == req.Key) {
+			d.pendingForce = true
+		}
+		needSync = true
+		resp = notify.Response{OK: true, ActiveCount: d.queue.Len()}
 
 	case notify.ActionClear:
-		if d.queue.ClearByKey(req.Key) || purged {
+		if d.queue.ClearByKey(req.Key) {
 			d.logger.Info("notification cleared", "key", req.Key, "active_count", d.queue.Len())
-			d.syncDisplayLocked(ctx, now, false)
+			needSync = true
 		}
-		return notify.Response{OK: true, ActiveCount: d.queue.Len()}
+		resp = notify.Response{OK: true, ActiveCount: d.queue.Len()}
 
 	case notify.ActionClearAll:
-		if d.queue.ClearAll() || purged {
+		if d.queue.ClearAll() {
 			d.logger.Info("all notifications cleared", "active_count", 0)
-			d.syncDisplayLocked(ctx, now, false)
+			needSync = true
 		}
-		return notify.Response{OK: true, ActiveCount: d.queue.Len()}
+		resp = notify.Response{OK: true, ActiveCount: d.queue.Len()}
 
 	case notify.ActionStatus:
-		if purged {
-			d.syncDisplayLocked(ctx, now, false)
-		}
-		return notify.Response{OK: true, ActiveCount: d.queue.Len()}
+		resp = notify.Response{OK: true, ActiveCount: d.queue.Len()}
 
 	default:
-		return notify.Response{OK: false, Error: "unsupported action"}
+		resp = notify.Response{OK: false, Error: "unsupported action"}
 	}
+	d.mu.Unlock()
+
+	if needSync {
+		d.triggerSync(ctx)
+	}
+	return resp
+}
+
+func (d *daemonState) handleDesktopNotification(ctx context.Context, n dbusmonitor.DesktopNotification) {
+	d.handleDesktopNotificationAt(ctx, n, d.now())
+}
+
+func (d *daemonState) handleDesktopNotificationAt(ctx context.Context, n dbusmonitor.DesktopNotification, now time.Time) {
+	d.mu.Lock()
+	purged := d.queue.PurgeExpired(now)
+	needSync := purged
+
+	key := "dbus:" + n.AppName
+	ev := ruleeval.NotificationEvent{
+		Source:  "dbus",
+		Key:     key,
+		AppName: n.AppName,
+		Summary: n.Summary,
+		Urgency: n.Urgency,
+	}
+	rule, ok := ruleeval.EvaluateRule(d.cfg, ev)
+	if ok {
+		urgency := n.Urgency
+		if urgency == "" {
+			urgency = rule.Urgency
+		}
+		d.queue.Enqueue(ruleeval.ActiveNotification{
+			Key:       key,
+			RuleName:  rule.Name,
+			Urgency:   urgency,
+			R:         rule.R,
+			G:         rule.G,
+			B:         rule.B,
+			Pattern:   rule.ParsedPattern,
+			Icon:      rule.ParsedIcon,
+			Priority:  rule.Priority,
+			TTLSec:    uint16(rule.TTLSec),
+			UpdatedAt: now,
+		})
+		d.logger.Info("notification queued",
+			"source", "dbus",
+			"app", n.AppName,
+			"rule", rule.Name,
+			"priority", rule.Priority,
+			"active_count", d.queue.Len(),
+		)
+		top, hasTop := d.queue.Top()
+		if rule.TTLSec > 0 && hasTop && top.Key == key {
+			d.pendingForce = true
+		}
+		needSync = true
+	}
+	d.mu.Unlock()
+
+	if needSync {
+		d.triggerSync(ctx)
+	}
+}
+
+func (d *daemonState) handleReconnect(ctx context.Context) {
+	d.handleReconnectAt(ctx, d.now())
+}
+
+func (d *daemonState) handleReconnectAt(ctx context.Context, now time.Time) {
+	d.mu.Lock()
+	d.queue.PurgeExpired(now)
+	d.pendingForce = true
+	d.mu.Unlock()
+
+	d.triggerSync(ctx)
 }
 
 func (d *daemonState) handleTick(ctx context.Context, now time.Time) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
-
 	purged := d.queue.PurgeExpired(now)
 	if purged {
 		d.logger.Info("expired notifications purged", "active_count", d.queue.Len())
 	}
-	if purged || d.cfg.QuietHours.Enabled {
-		d.syncDisplayLocked(ctx, now, false)
+	needSync := purged || d.cfg.QuietHours.Enabled
+	d.mu.Unlock()
+
+	if needSync {
+		d.triggerSync(ctx)
 	}
 }
 
@@ -218,43 +389,73 @@ func (d *daemonState) handleDeviceEvent(ctx context.Context, ev protocol.Event) 
 
 func (d *daemonState) handleDeviceEventAt(ctx context.Context, ev protocol.Event, now time.Time) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
-
+	needSync := false
 	switch ev.Type {
 	case protocol.EventButtonShort:
 		if acked, ok := ruleeval.AckVisible(d.cfg, d.queue, now); ok {
 			d.logger.Info("notification acked by button", "rule", acked.RuleName, "active_count", d.queue.Len())
-			d.syncDisplayLocked(ctx, now, false)
+			needSync = true
 		}
 	case protocol.EventButtonLong:
 		if d.queue.ClearAll() {
 			d.logger.Info("all notifications cleared by button", "active_count", 0)
-			d.syncDisplayLocked(ctx, now, false)
+			needSync = true
 		}
+	case protocol.EventError:
+		d.logger.Warn("device reported protocol error", "seq", ev.Seq, "status", ev.Status)
+	case protocol.EventAckCmd, protocol.EventPong:
+		d.logger.Debug("device event received", "type", ev.Type, "seq", ev.Seq, "status", ev.Status)
 	default:
 		d.logger.Info("device event received", "type", ev.Type, "seq", ev.Seq, "status", ev.Status)
 	}
+	d.mu.Unlock()
+
+	if needSync {
+		d.triggerSync(ctx)
+	}
 }
 
-func (d *daemonState) syncDisplayLocked(ctx context.Context, now time.Time, forceSend bool) {
+func (d *daemonState) flushDisplay(ctx context.Context) {
+	d.sendMu.Lock()
+	defer d.sendMu.Unlock()
+
 	nextSeq := d.seq + 1
+
+	d.mu.Lock()
+	now := d.now()
+	d.queue.PurgeExpired(now)
+	force := d.pendingForce
+	d.pendingForce = false
 	cmd := ruleeval.ResolveRenderCommand(d.cfg, d.queue, now, nextSeq)
+	d.mu.Unlock()
+
 	frame, err := protocol.EncodeCommand(cmd)
 	if err != nil {
 		d.logger.Error("failed to encode command", "error", err)
 		return
 	}
-	if !forceSend && d.hasLastFrame && framesEqualIgnoringSeq(d.lastFrame, frame) {
+	if !force && d.hasLastFrame && framesEqualIgnoringSeq(d.lastFrame, frame) {
 		return
 	}
 
 	d.seq = nextSeq
 	if err := d.transport.Send(ctx, frame); err != nil {
+		d.hasLastFrame = false
+		if errors.Is(err, bletransport.ErrNotConnected) {
+			d.logger.Info("device not connected; notification queued for sync on reconnect", "seq", d.seq)
+			return
+		}
 		d.logger.Error("failed to send command", "seq", d.seq, "error", err)
 		return
 	}
 	d.lastFrame = frame
 	d.hasLastFrame = true
+}
+
+func (d *daemonState) hasLastFrameSnapshot() bool {
+	d.sendMu.Lock()
+	defer d.sendMu.Unlock()
+	return d.hasLastFrame
 }
 
 func framesEqualIgnoringSeq(a, b [protocol.CommandFrameSize]byte) bool {

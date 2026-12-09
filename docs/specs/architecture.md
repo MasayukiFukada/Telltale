@@ -1,8 +1,8 @@
 # Telltale アーキテクチャ仕様書
 
 - **対象読者**: 本プロジェクトの開発者・コントリビュータ・将来のメンテナ
-- **ステータス**: Draft (Design Approved)
-- **基準日**: 2026-12-09
+- **ステータス**: Accepted / Implemented
+- **基準日**: 2026-12-10
 
 ---
 
@@ -39,9 +39,9 @@ flowchart LR
 
 ---
 
-## 3. ディレクトリ構成（予定）
+## 3. ディレクトリ構成
 
-コードベースは **Vertical Slice Architecture (VSA)** および **Functional Core / Imperative Shell** に従い、機能ごとのスライスと副作用のない純粋ロジックを分離する予定である（2026-12-09 時点では設計段階であり、実装コードは未配置）。
+コードベースは **Vertical Slice Architecture (VSA)** および **Functional Core / Imperative Shell** に従い、機能ごとのスライスと副作用のない純粋ロジックを分離している。
 
 ```text
 Telltale/
@@ -57,6 +57,7 @@ Telltale/
 │   └── shared/
 │       └── protocol/              # v1 バイナリフレームのエンコード／デコード（純粋関数）
 ├── firmware/                      # PlatformIO プロジェクト (Atom Matrix C++)
+├── packaging/                     # systemd --user ユニットサンプル
 ├── docs/
 │   ├── specs/                     # 正式仕様書
 │   ├── adr/                       # 意思決定記録 (ADR)

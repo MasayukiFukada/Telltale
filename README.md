@@ -2,8 +2,8 @@
 
 PC 上のイベント（AI エージェントの応答・承認待ち、Linux デスクトップ通知、各種 CLI スクリプト）を、**M5Stack Atom Matrix** の 5×5 フルカラー RGB LED で可視化する汎用通知ランプシステム。
 
-- **基準日**: 2026-12-09
-- **現在のステータス**: **Phase 2 コア（Go プロトコル・ルールエンジン・Unix IPC・CLI/デーモン骨格）＆ Phase 3（Atom Matrix BLE ファームウェア）実装済み** — PC 側の Linux D-Bus 監視および BlueZ BLE クライアント統合は次期実装予定。
+- **基準日**: 2026-12-10
+- **現在のステータス**: **Phase 1〜3 実装済み** — Go デーモン（`telltaled`: BlueZ BLE GATT + D-Bus 監視 + Unix IPC）、CLI（`telltale`）、Atom Matrix ファームウェアすべて実装完了。
 
 ---
 
@@ -21,11 +21,11 @@ PC 上のイベント（AI エージェントの応答・承認待ち、Linux �
 ```mermaid
 flowchart LR
     AI["AI Tool / Shell Hook"] -->|"telltale CLI"| SOCK["Unix Socket (0600)"]
-    OS["Linux Desktop Notifications"] -->|"D-Bus BecomeMonitor (実装予定)"| MON["dbus-monitor"]
-    SOCK --> DAEMON["telltaled (Go Daemon / --dry-run対応)"]
+    OS["Linux Desktop Notifications"] -->|"D-Bus BecomeMonitor"| MON["dbus-monitor"]
+    SOCK --> DAEMON["telltaled (Go Daemon)"]
     MON --> DAEMON
     CFG["config.toml"] --> DAEMON
-    DAEMON -->|"BLE GATT (12B Command)"| ATOM["M5Stack Atom Matrix (FW実装済)"]
+    DAEMON -->|"BLE GATT (12B Command)"| ATOM["M5Stack Atom Matrix"]
     ATOM -->|"BLE GATT Notify (Button ACK)"| DAEMON
 ```
 
@@ -98,8 +98,41 @@ mise run fw-upload
 mise run fw-monitor
 ```
 
-> [!NOTE]
-> `telltaled` は現在 `--dry-run` モード（ルール評価・優先度キュー・送信フレーム hex ログ確認）に対応しており、PC 側の実機 BLE 送信・D-Bus 監視および `systemd --user` サービス設定は次期フェーズで統合予定である。
+> [!TIP]
+> まずは単体で試す場合は以下のクイックスタートで起動・通知テストができます。
+
+## クイックスタート（Linux 実機 BLE 運用）
+
+```bash
+# 1. CLI / デーモンをビルド (bin/telltale, bin/telltaled)
+mise run build
+
+# 2. 設定ファイルを配置（必要に応じて編集）
+mkdir -p ~/.config/telltale
+cp config.example.toml ~/.config/telltale/config.toml
+
+# 3. 事前に Atom Matrix とペアリング・ボンディング（require_bonding = true 既定時）
+#    bluetoothctl で "Telltale-Atom" をスキャンし、pair / trust を実行しておく
+bluetoothctl
+
+# 4. デーモン起動
+./bin/telltaled
+
+# 5. 別ターミナルから AI 待ち通知・確認・消灯テスト
+./bin/telltale notify --event ai.waiting --key test1
+./bin/telltale status
+./bin/telltale clear --key test1
+```
+
+### `systemd --user` 常駐サービス化
+
+```bash
+install -Dm755 bin/telltaled ~/.local/bin/telltaled
+install -Dm755 bin/telltale ~/.local/bin/telltale
+install -Dm644 packaging/telltaled.service.example ~/.config/systemd/user/telltaled.service
+systemctl --user daemon-reload
+systemctl --user enable --now telltaled.service
+```
 
 ---
 
@@ -107,5 +140,5 @@ mise run fw-monitor
 
 - **Phase 1（完了）**: 要件整理、アーキテクチャ・プロトコル・設定仕様書・ADR・`README.md`・`mise.toml` 整備
 - **Phase 2a（完了）**: Go コア実装（`shared/protocol`, `rule-eval`, `notify` IPC, `telltale` CLI / `telltaled --dry-run`）
-- **Phase 3（完了）**: M5Stack Atom Matrix ファームウェア実装（PlatformIO + NimBLE-Arduino + FastLED、`300mA` 電力キャップ＋輝度上限 `204`）
-- **Phase 2b / 4（予定）**: PC 側 D-Bus 監視・BlueZ BLE クライアント統合、`systemd --user` ユニット・実機結合検証
+- **Phase 3（完了）**: M5Stack Atom Matrix ファームウェア実装（PlatformIO + NimBLE-Arduino 2.x + FastLED、`300mA` 電力キャップ＋輝度上限 `204` / 既定 `96`）
+- **Phase 2b / 4（完了）**: PC 側 D-Bus 監視（`BecomeMonitor`）・BlueZ BLE クライアント統合、`packaging/telltaled.service.example` 整備

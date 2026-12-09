@@ -1,0 +1,15 @@
+[Unit]
+Description=Telltale Desktop & AI Notification Lamp Daemon
+# Note: bluetooth.target belongs to the system manager; telltaled automatically reconnects if BlueZ is not ready yet.
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/telltaled
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
