@@ -1,0 +1,21 @@
+# Temporary brainstorm and planning notes (AI-readable, not tracked by Git)
+docs/tmp/
+
+# Build artifacts and binaries
+bin/
+telltale
+telltaled
+*.test
+coverage.out
+
+# Firmware build artifacts (PlatformIO)
+firmware/.pio/
+.pio/
+
+# Local secrets and overrides
+.env*
+config.local.toml
+
+# OS and editor temporary files
+.DS_Store
+*.swp

@@ -1,0 +1,25 @@
+[tools]
+go = "1.27"
+# Firmware tooling (Phase 3): Install PlatformIO CLI (`pio`) via pipx or system package manager when starting firmware work.
+
+[tasks.devices]
+description = "Check connected USB serial devices and Bluetooth controllers on Linux"
+run = '''
+ls -la /dev/ttyUSB* /dev/ttyACM* 2>/dev/null || echo "No USB serial device found"
+lsusb | grep -iE "ftdi|cp210|ch34|ch91|1a86|0403|10c4|303a|bluetooth" || true
+'''
+
+[tasks.docs-check]
+description = "Verify presence of core documentation and configuration template files"
+run = '''
+set -eu
+for f in README.md config.example.toml mise.toml docs/specs/architecture.md docs/specs/protocol.md docs/specs/config.md docs/adr/0001-tech-stack-and-transport.md; do
+  if [ ! -f "$f" ]; then
+    echo "MISSING: $f" >&2
+    exit 1
+  fi
+  echo "OK: $f"
+done
+'''
+
+# Implementation tasks (Phase 2+): `build`, `test`, `lint`, and `fw-upload` will be added once Go and PlatformIO sources are initialized.

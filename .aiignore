@@ -1,0 +1,14 @@
+# Secrets and credentials
+.env*
+*.pem
+*.key
+
+# Build artifacts and vendor directories
+bin/
+firmware/.pio/
+.pio/
+vendor/
+
+# Test coverage and logs
+coverage*
+*.log

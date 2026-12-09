@@ -1,0 +1,101 @@
+# Telltale example configuration
+# Copy to $XDG_CONFIG_HOME/telltale/config.toml (default: ~/.config/telltale/config.toml)
+
+[device]
+# Advertised BLE peripheral name of the Atom Matrix
+name = "Telltale-Atom"
+# Optional BLE MAC address (e.g. "AA:BB:CC:DD:EE:FF"). Empty = match by device.name.
+mac = ""
+# Transport backend ("ble" in v1)
+transport = "ble"
+# LED brightness (0-255). Clamped at 80 on firmware to protect WS2812C LEDs from overheating.
+brightness = 40
+
+[ble]
+# Require BLE pairing/bonding before accepting commands (recommended for security)
+require_bonding = true
+# Exponential backoff range for automatic reconnection (milliseconds)
+reconnect_initial_ms = 1000
+reconnect_max_ms = 30000
+# Periodic PING interval to detect dead links (seconds, 0 disables)
+heartbeat_sec = 30
+
+[socket]
+# Unix domain socket path. Empty uses "$XDG_RUNTIME_DIR/telltale.sock" with mode 0600.
+path = ""
+
+[dbus]
+# Subscribe to org.freedesktop.Notifications via BecomeMonitor (read-only)
+enabled = true
+# Application names (exact match) to ignore from desktop notifications
+ignore_apps = ["Spotify"]
+
+[quiet_hours]
+# Reduce brightness or suppress non-critical notifications during configured hours
+enabled = false
+start = "23:00"
+end = "07:00"
+# "dim" (lower brightness) or "mute" (suppress below critical threshold)
+mode = "dim"
+brightness = 10
+
+# Rules are evaluated top-to-bottom (first match wins).
+
+[[rules]]
+name = "ai-waiting"
+source = "cli"
+event = "ai.waiting"
+color = "#FFB800"
+pattern = "pulse"
+icon = "question"
+priority = 90
+ttl_sec = 0
+
+[[rules]]
+name = "ai-error"
+source = "cli"
+event = "ai.error"
+color = "#FF2A2A"
+pattern = "blink_fast"
+icon = "cross"
+priority = 100
+ttl_sec = 0
+
+[[rules]]
+name = "ai-done"
+source = "cli"
+event = "ai.done"
+color = "#00E676"
+pattern = "solid"
+icon = "check"
+priority = 50
+ttl_sec = 30
+
+[[rules]]
+name = "chat-apps"
+source = "dbus"
+app_regex = "(?i)(slack|discord|element)"
+color = "#00B8D4"
+pattern = "blink_slow"
+icon = "mail"
+priority = 60
+ttl_sec = 0
+
+[[rules]]
+name = "desktop-critical"
+source = "dbus"
+urgency = "critical"
+color = "#FF00AA"
+pattern = "blink_fast"
+icon = "alert"
+priority = 95
+ttl_sec = 0
+
+[[rules]]
+name = "desktop-default"
+source = "dbus"
+color = "#2979FF"
+pattern = "solid"
+icon = "dot"
+priority = 20
+ttl_sec = 15
