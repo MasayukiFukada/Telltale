@@ -18,8 +18,8 @@ func TestLoadExampleConfig(t *testing.T) {
 	if cfg.Device.Name != "Telltale-Atom" {
 		t.Fatalf("device.name = %q, want Telltale-Atom", cfg.Device.Name)
 	}
-	if cfg.Device.Brightness != 40 {
-		t.Fatalf("device.brightness = %d, want 40", cfg.Device.Brightness)
+	if cfg.Device.Brightness != 160 {
+		t.Fatalf("device.brightness = %d, want 160", cfg.Device.Brightness)
 	}
 	if !cfg.BLE.RequireBonding {
 		t.Fatalf("ble.require_bonding = false, want true")
@@ -105,7 +105,7 @@ name = "Atom-1"
 	if err != nil {
 		t.Fatalf("ParseConfig minimal failed: %v", err)
 	}
-	if cfg.Device.Transport != "ble" || cfg.Device.Brightness != 40 || !cfg.BLE.RequireBonding {
+	if cfg.Device.Transport != "ble" || cfg.Device.Brightness != 160 || !cfg.BLE.RequireBonding {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 

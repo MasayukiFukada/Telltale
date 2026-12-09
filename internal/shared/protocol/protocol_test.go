@@ -303,10 +303,10 @@ func TestClampBrightness(t *testing.T) {
 	}{
 		{0, 0},
 		{1, 1},
-		{79, 79},
-		{80, 80},
-		{81, 80},
-		{255, 80},
+		{203, 203},
+		{204, 204},
+		{205, 204},
+		{255, 204},
 	}
 	for _, tc := range cases {
 		if got := ClampBrightness(tc.in); got != tc.want {

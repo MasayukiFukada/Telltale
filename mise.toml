@@ -34,4 +34,14 @@ run = "go vet ./..."
 description = "Build telltale CLI and telltaled daemon into bin/"
 run = "mkdir -p bin && go build -o bin/telltale ./cmd/telltale && go build -o bin/telltaled ./cmd/telltaled"
 
-# Firmware tasks (`fw-upload` etc.) will be added in Phase 3 when PlatformIO sources are initialized.
+[tasks.fw-build]
+description = "Build Atom Matrix BLE firmware with PlatformIO"
+run = "pio run -d firmware"
+
+[tasks.fw-upload]
+description = "Build and flash firmware to connected Atom Matrix"
+run = "pio run -d firmware -t upload"
+
+[tasks.fw-monitor]
+description = "Open serial monitor for Atom Matrix (115200 bps)"
+run = "pio device monitor -d firmware -b 115200"

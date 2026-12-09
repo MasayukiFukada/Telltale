@@ -25,8 +25,8 @@ const (
 	// EventFrameSize is the fixed byte length of device-to-host frames.
 	EventFrameSize = 6
 
-	// MaxSafeBrightness enforces the WS2812C thermal protection cap documented in protocol.md.
-	MaxSafeBrightness uint8 = 80
+	// MaxSafeBrightness enforces the WS2812C thermal protection cap (80% of 255) documented in protocol.md.
+	MaxSafeBrightness uint8 = 204
 )
 
 var (

@@ -3,7 +3,7 @@
 PC 上のイベント（AI エージェントの応答・承認待ち、Linux デスクトップ通知、各種 CLI スクリプト）を、**M5Stack Atom Matrix** の 5×5 フルカラー RGB LED で可視化する汎用通知ランプシステム。
 
 - **基準日**: 2026-12-09
-- **現在のステータス**: **Phase 1（設計・仕様ドキュメント整備完了）** — Go デーモン／CLI および Atom Matrix ファームウェアは次フェーズ以降で実装予定。
+- **現在のステータス**: **Phase 2 コア（Go プロトコル・ルールエンジン・Unix IPC・CLI/デーモン骨格）＆ Phase 3（Atom Matrix BLE ファームウェア）実装済み** — PC 側の Linux D-Bus 監視および BlueZ BLE クライアント統合は次期実装予定。
 
 ---
 
@@ -20,12 +20,12 @@ PC 上のイベント（AI エージェントの応答・承認待ち、Linux �
 
 ```mermaid
 flowchart LR
-    AI["AI Tool / Shell Hook"] -->|"telltale CLI (実装予定)"| SOCK["Unix Socket (0600)"]
-    OS["Linux Desktop Notifications"] -->|"D-Bus BecomeMonitor"| MON["dbus-monitor"]
-    SOCK --> DAEMON["telltaled (Go Daemon / 実装予定)"]
+    AI["AI Tool / Shell Hook"] -->|"telltale CLI"| SOCK["Unix Socket (0600)"]
+    OS["Linux Desktop Notifications"] -->|"D-Bus BecomeMonitor (実装予定)"| MON["dbus-monitor"]
+    SOCK --> DAEMON["telltaled (Go Daemon / --dry-run対応)"]
     MON --> DAEMON
     CFG["config.toml"] --> DAEMON
-    DAEMON -->|"BLE GATT (12B Command)"| ATOM["M5Stack Atom Matrix"]
+    DAEMON -->|"BLE GATT (12B Command)"| ATOM["M5Stack Atom Matrix (FW実装済)"]
     ATOM -->|"BLE GATT Notify (Button ACK)"| DAEMON
 ```
 
@@ -87,16 +87,25 @@ mise run devices
 
 # ドキュメントおよび設定テンプレートの整合性（ファイル存在）を確認
 mise run docs-check
+# Go テスト・静的解析・ビルド
+mise run test
+mise run vet
+mise run build
+
+# Atom Matrix ファームウェアのビルド・書き込み・シリアルモニタ
+mise run fw-build
+mise run fw-upload
+mise run fw-monitor
 ```
 
 > [!NOTE]
-> `telltale` / `telltaled` のビルド・テストコマンド（例: `go test ./...`、`go build ./cmd/telltaled` 等）および `systemd --user` サービス設定は、Phase 2 以降の実装フェーズで追加予定である。
+> `telltaled` は現在 `--dry-run` モード（ルール評価・優先度キュー・送信フレーム hex ログ確認）に対応しており、PC 側の実機 BLE 送信・D-Bus 監視および `systemd --user` サービス設定は次期フェーズで統合予定である。
 
 ---
 
 ## ロードマップ
 
 - **Phase 1（完了）**: 要件整理、アーキテクチャ・プロトコル・設定仕様書・ADR・`README.md`・`mise.toml` 整備
-- **Phase 2（次期予定）**: Go コア実装（`shared/protocol`, `rule-eval` の TDD、CLI・Unix ソケット、D-Bus 監視、BLE GATT クライアント）
-- **Phase 3（予定）**: M5Stack Atom Matrix ファームウェア実装（PlatformIO + NimBLE-Arduino + FastLED）
-- **Phase 4（予定）**: `systemd --user` ユニット・AI ツール向けフックスクリプト例・実機結合検証
+- **Phase 2a（完了）**: Go コア実装（`shared/protocol`, `rule-eval`, `notify` IPC, `telltale` CLI / `telltaled --dry-run`）
+- **Phase 3（完了）**: M5Stack Atom Matrix ファームウェア実装（PlatformIO + NimBLE-Arduino + FastLED、`300mA` 電力キャップ＋輝度上限 `204`）
+- **Phase 2b / 4（予定）**: PC 側 D-Bus 監視・BlueZ BLE クライアント統合、`systemd --user` ユニット・実機結合検証

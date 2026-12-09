@@ -145,7 +145,7 @@ func TestResolveRenderCommandWithQuietHours(t *testing.T) {
 	cfg, err := ParseConfig([]byte(`
 [device]
 name = "Atom"
-brightness = 120
+brightness = 250
 
 [quiet_hours]
 enabled = true
@@ -181,9 +181,9 @@ brightness = 12
 		UpdatedAt: dayTime,
 	})
 
-	// Day time: device brightness 120 is clamped to 80
+	// Day time: device brightness 250 is clamped to 204
 	cmdDay := ResolveRenderCommand(cfg, q, dayTime, 2)
-	if cmdDay.Opcode != protocol.OpcodeSetState || cmdDay.Brightness != 80 {
+	if cmdDay.Opcode != protocol.OpcodeSetState || cmdDay.Brightness != 204 {
 		t.Fatalf("day command mismatch: %+v", cmdDay)
 	}
 
