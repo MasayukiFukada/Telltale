@@ -139,6 +139,25 @@ func TestQueuePriorityOrderDedupTTLAndAck(t *testing.T) {
 	if !q.ClearAll() || q.ClearAll() || q.Len() != 0 {
 		t.Fatalf("ClearAll behavior mismatch")
 	}
+
+	// DesktopID tracking and clearing
+	q.Enqueue(ActiveNotification{Key: "cli", Priority: 10, UpdatedAt: base})
+	q.Enqueue(ActiveNotification{Key: "dbus:42", DesktopID: 42, Priority: 20, UpdatedAt: base})
+	q.Enqueue(ActiveNotification{Key: "dbus:99", DesktopID: 99, Priority: 30, UpdatedAt: base})
+	ids := q.DesktopIDs()
+	if len(ids) != 2 || ids[0] != 99 || ids[1] != 42 {
+		t.Fatalf("DesktopIDs = %v, want [99 42]", ids)
+	}
+	if q.ClearByDesktopID(0) || q.ClearByDesktopID(777) {
+		t.Fatalf("expected ClearByDesktopID(0/777) to return false")
+	}
+	if !q.ClearByDesktopID(42) || q.Len() != 2 {
+		t.Fatalf("expected ClearByDesktopID(42) to remove one item")
+	}
+	popped, ok := q.PopByKey("dbus:99")
+	if !ok || popped.DesktopID != 99 {
+		t.Fatalf("PopByKey returned (%+v, %v)", popped, ok)
+	}
 }
 
 func TestResolveRenderCommandWithQuietHours(t *testing.T) {

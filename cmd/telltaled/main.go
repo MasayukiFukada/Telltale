@@ -60,6 +60,7 @@ func run() error {
 		logger:      logger,
 		nowFn:       time.Now,
 		syncTrigger: make(chan struct{}, 1),
+		closeQueue:  make(chan uint32, 64),
 	}
 
 	var transport protocol.Transport
@@ -92,6 +93,13 @@ func run() error {
 		defer bgWg.Done()
 		state.runSender(ctx)
 	}()
+	if state.desktopCloser != nil {
+		bgWg.Add(1)
+		go func() {
+			defer bgWg.Done()
+			state.runCloser(ctx)
+		}()
+	}
 
 	if bleTr != nil {
 		bgWg.Add(1)
@@ -104,7 +112,16 @@ func run() error {
 	}
 
 	if cfg.DBus.Enabled && !*dryRun {
-		mon := dbusmonitor.NewMonitor(state.handleDesktopNotification)
+		if cfg.DBus.SyncClose {
+			closer := dbusmonitor.NewSessionCloser()
+			state.desktopCloser = closer
+			defer closer.Close()
+		}
+		var onClosed dbusmonitor.ClosedHandlerFunc
+		if cfg.DBus.SyncClose {
+			onClosed = state.handleDesktopClosed
+		}
+		mon := dbusmonitor.NewMonitorWithClose(state.handleDesktopNotification, onClosed)
 		bgWg.Add(1)
 		go func() {
 			defer bgWg.Done()
@@ -169,13 +186,15 @@ func run() error {
 }
 
 type daemonState struct {
-	mu           sync.Mutex
-	cfg          ruleeval.Config
-	queue        *ruleeval.Queue
-	nowFn        func() time.Time
-	pendingForce bool
-	syncInline   bool
-	syncTrigger  chan struct{}
+	mu            sync.Mutex
+	cfg           ruleeval.Config
+	queue         *ruleeval.Queue
+	nowFn         func() time.Time
+	pendingForce  bool
+	syncInline    bool
+	syncTrigger   chan struct{}
+	closeQueue    chan uint32
+	desktopCloser dbusmonitor.Closer
 
 	sendMu       sync.Mutex
 	seq          uint16
@@ -224,6 +243,8 @@ func (d *daemonState) handleIPCAt(ctx context.Context, req notify.Request, now t
 	d.mu.Lock()
 	purged := d.queue.PurgeExpired(now)
 	needSync := purged
+	var closeIDs []uint32
+	syncClose := d.cfg.DBus.SyncClose
 
 	var resp notify.Response
 	switch req.Action {
@@ -273,16 +294,21 @@ func (d *daemonState) handleIPCAt(ctx context.Context, req notify.Request, now t
 		resp = notify.Response{OK: true, ActiveCount: d.queue.Len()}
 
 	case notify.ActionClear:
-		if d.queue.ClearByKey(req.Key) {
+		if popped, ok := d.queue.PopByKey(req.Key); ok {
 			d.logger.Info("notification cleared", "key", req.Key, "active_count", d.queue.Len())
 			needSync = true
+			if popped.DesktopID > 0 {
+				closeIDs = []uint32{popped.DesktopID}
+			}
 		}
 		resp = notify.Response{OK: true, ActiveCount: d.queue.Len()}
 
 	case notify.ActionClearAll:
+		ids := d.queue.DesktopIDs()
 		if d.queue.ClearAll() {
 			d.logger.Info("all notifications cleared", "active_count", 0)
 			needSync = true
+			closeIDs = ids
 		}
 		resp = notify.Response{OK: true, ActiveCount: d.queue.Len()}
 
@@ -297,6 +323,9 @@ func (d *daemonState) handleIPCAt(ctx context.Context, req notify.Request, now t
 	if needSync {
 		d.triggerSync(ctx)
 	}
+	if syncClose && len(closeIDs) > 0 {
+		d.closeDesktopNotifications(ctx, closeIDs)
+	}
 	return resp
 }
 
@@ -309,7 +338,16 @@ func (d *daemonState) handleDesktopNotificationAt(ctx context.Context, n dbusmon
 	purged := d.queue.PurgeExpired(now)
 	needSync := purged
 
+	if n.ReplacesID > 0 && n.ReplacesID != n.ID {
+		if d.queue.ClearByKey(fmt.Sprintf("dbus:%d", n.ReplacesID)) {
+			needSync = true
+		}
+	}
+
 	key := "dbus:" + n.AppName
+	if n.ID > 0 {
+		key = fmt.Sprintf("dbus:%d", n.ID)
+	}
 	ev := ruleeval.NotificationEvent{
 		Source:  "dbus",
 		Key:     key,
@@ -325,6 +363,7 @@ func (d *daemonState) handleDesktopNotificationAt(ctx context.Context, n dbusmon
 		}
 		d.queue.Enqueue(ruleeval.ActiveNotification{
 			Key:       key,
+			DesktopID: n.ID,
 			RuleName:  rule.Name,
 			Urgency:   urgency,
 			R:         rule.R,
@@ -339,6 +378,7 @@ func (d *daemonState) handleDesktopNotificationAt(ctx context.Context, n dbusmon
 		d.logger.Info("notification queued",
 			"source", "dbus",
 			"app", n.AppName,
+			"desktop_id", n.ID,
 			"rule", rule.Name,
 			"priority", rule.Priority,
 			"active_count", d.queue.Len(),
@@ -352,6 +392,18 @@ func (d *daemonState) handleDesktopNotificationAt(ctx context.Context, n dbusmon
 	d.mu.Unlock()
 
 	if needSync {
+		d.triggerSync(ctx)
+	}
+}
+
+func (d *daemonState) handleDesktopClosed(ctx context.Context, id uint32) {
+	d.mu.Lock()
+	cleared := d.queue.ClearByDesktopID(id)
+	active := d.queue.Len()
+	d.mu.Unlock()
+
+	if cleared {
+		d.logger.Info("notification closed on desktop", "desktop_id", id, "active_count", active)
 		d.triggerSync(ctx)
 	}
 }
@@ -390,16 +442,23 @@ func (d *daemonState) handleDeviceEvent(ctx context.Context, ev protocol.Event) 
 func (d *daemonState) handleDeviceEventAt(ctx context.Context, ev protocol.Event, now time.Time) {
 	d.mu.Lock()
 	needSync := false
+	var closeIDs []uint32
+	syncClose := d.cfg.DBus.SyncClose
 	switch ev.Type {
 	case protocol.EventButtonShort:
 		if acked, ok := ruleeval.AckVisible(d.cfg, d.queue, now); ok {
-			d.logger.Info("notification acked by button", "rule", acked.RuleName, "active_count", d.queue.Len())
+			d.logger.Info("notification acked by button", "rule", acked.RuleName, "desktop_id", acked.DesktopID, "active_count", d.queue.Len())
 			needSync = true
+			if acked.DesktopID > 0 {
+				closeIDs = []uint32{acked.DesktopID}
+			}
 		}
 	case protocol.EventButtonLong:
+		ids := d.queue.DesktopIDs()
 		if d.queue.ClearAll() {
 			d.logger.Info("all notifications cleared by button", "active_count", 0)
 			needSync = true
+			closeIDs = ids
 		}
 	case protocol.EventError:
 		d.logger.Warn("device reported protocol error", "seq", ev.Seq, "status", ev.Status)
@@ -412,6 +471,51 @@ func (d *daemonState) handleDeviceEventAt(ctx context.Context, ev protocol.Event
 
 	if needSync {
 		d.triggerSync(ctx)
+	}
+	if syncClose && len(closeIDs) > 0 {
+		d.closeDesktopNotifications(ctx, closeIDs)
+	}
+}
+
+func (d *daemonState) closeDesktopNotifications(ctx context.Context, ids []uint32) {
+	if d.desktopCloser == nil || len(ids) == 0 {
+		return
+	}
+	if d.syncInline || d.closeQueue == nil {
+		for _, id := range ids {
+			d.closeOneDesktopNotification(ctx, id)
+		}
+		return
+	}
+	for _, id := range ids {
+		if id == 0 {
+			continue
+		}
+		select {
+		case d.closeQueue <- id:
+		default:
+			d.logger.Warn("desktop close queue full; dropping close request", "desktop_id", id)
+		}
+	}
+}
+
+func (d *daemonState) runCloser(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case id := <-d.closeQueue:
+			d.closeOneDesktopNotification(ctx, id)
+		}
+	}
+}
+
+func (d *daemonState) closeOneDesktopNotification(ctx context.Context, id uint32) {
+	if id == 0 || d.desktopCloser == nil {
+		return
+	}
+	if err := d.desktopCloser.CloseNotification(ctx, id); err != nil {
+		d.logger.Warn("failed to close desktop notification", "desktop_id", id, "error", err)
 	}
 }
 

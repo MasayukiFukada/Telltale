@@ -105,6 +105,7 @@ func (q *Queue) PurgeExpired(now time.Time) bool {
 		}
 		kept = append(kept, item)
 	}
+	clear(q.items[len(kept):])
 	q.items = kept
 	return removed
 }
@@ -119,18 +120,55 @@ func (q *Queue) AckTop() (ActiveNotification, bool) {
 	return top, true
 }
 
-// ClearByKey removes the notification matching key, returning true if found.
-func (q *Queue) ClearByKey(key string) bool {
+// PopByKey removes and returns the notification matching key.
+func (q *Queue) PopByKey(key string) (ActiveNotification, bool) {
 	if key == "" {
-		return false
+		return ActiveNotification{}, false
 	}
 	for i := range q.items {
 		if q.items[i].Key == key {
+			item := q.items[i]
 			q.items = append(q.items[:i], q.items[i+1:]...)
-			return true
+			return item, true
 		}
 	}
-	return false
+	return ActiveNotification{}, false
+}
+
+// ClearByKey removes the notification matching key, returning true if found.
+func (q *Queue) ClearByKey(key string) bool {
+	_, ok := q.PopByKey(key)
+	return ok
+}
+
+// ClearByDesktopID removes any notification matching a non-zero desktop notification ID.
+func (q *Queue) ClearByDesktopID(id uint32) bool {
+	if id == 0 {
+		return false
+	}
+	kept := q.items[:0]
+	removed := false
+	for _, item := range q.items {
+		if item.DesktopID == id {
+			removed = true
+			continue
+		}
+		kept = append(kept, item)
+	}
+	clear(q.items[len(kept):])
+	q.items = kept
+	return removed
+}
+
+// DesktopIDs returns all non-zero desktop notification IDs currently queued.
+func (q *Queue) DesktopIDs() []uint32 {
+	var ids []uint32
+	for _, item := range q.items {
+		if item.DesktopID > 0 {
+			ids = append(ids, item.DesktopID)
+		}
+	}
+	return ids
 }
 
 // ClearAll removes all active notifications, returning true if any existed.

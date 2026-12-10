@@ -25,15 +25,18 @@ func ParseNotifyCall(body []any) (DesktopNotification, bool) {
 	}
 	summary := sanitizeText(rawSummary, MaxSummaryLen)
 
+	replacesID, _ := body[1].(uint32)
+
 	urgency := "normal"
 	if hints, ok := body[6].(map[string]dbus.Variant); ok && hints != nil {
 		urgency = extractUrgency(hints)
 	}
 
 	return DesktopNotification{
-		AppName: appName,
-		Summary: summary,
-		Urgency: urgency,
+		ReplacesID: replacesID,
+		AppName:    appName,
+		Summary:    summary,
+		Urgency:    urgency,
 	}, true
 }
 

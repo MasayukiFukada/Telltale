@@ -49,6 +49,7 @@
 | :--- | :--- | :--- | :--- |
 | `enabled` | `bool` | `true` | `org.freedesktop.Notifications` の監視を有効化するか。 |
 | `ignore_apps` | `[]string` | `[]` | 通知を無視するアプリ名（`app_name` 完全一致）。 |
+| `sync_close` | `bool` | `true` | Atom Matrix ボタンでの既読消灯と画面通知の `CloseNotification` / `NotificationClosed` を双方向同期するか。 |
 
 ### 2.5 `[quiet_hours]`
 

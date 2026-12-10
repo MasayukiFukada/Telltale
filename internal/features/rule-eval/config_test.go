@@ -105,8 +105,24 @@ name = "Atom-1"
 	if err != nil {
 		t.Fatalf("ParseConfig minimal failed: %v", err)
 	}
-	if cfg.Device.Transport != "ble" || cfg.Device.Brightness != 96 || !cfg.BLE.RequireBonding {
+	if cfg.Device.Transport != "ble" || cfg.Device.Brightness != 96 || !cfg.BLE.RequireBonding || !cfg.DBus.SyncClose {
 		t.Fatalf("unexpected defaults: %+v", cfg)
+	}
+
+	syncFalse, err := ParseConfig([]byte("[device]\nname = \"Atom\"\n[dbus]\nsync_close = false\n"))
+	if err != nil {
+		t.Fatalf("ParseConfig sync_close=false failed: %v", err)
+	}
+	if syncFalse.DBus.SyncClose {
+		t.Fatalf("expected dbus.sync_close = false when explicitly configured")
+	}
+
+	omitSyncClose, err := ParseConfig([]byte("[device]\nname = \"Atom\"\n[dbus]\nenabled = true\nignore_apps = [\"Spotify\"]\n"))
+	if err != nil {
+		t.Fatalf("ParseConfig omit sync_close failed: %v", err)
+	}
+	if !omitSyncClose.DBus.SyncClose {
+		t.Fatalf("expected dbus.sync_close = true when omitted in existing [dbus] section")
 	}
 
 	invalidCases := []struct {

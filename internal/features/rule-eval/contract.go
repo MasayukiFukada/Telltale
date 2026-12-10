@@ -45,6 +45,7 @@ type SocketConfig struct {
 type DBusConfig struct {
 	Enabled    bool     `toml:"enabled"`
 	IgnoreApps []string `toml:"ignore_apps"`
+	SyncClose  bool     `toml:"sync_close"`
 }
 
 // QuietHoursConfig configures scheduled dimming or muting.
@@ -96,6 +97,7 @@ type NotificationEvent struct {
 // ActiveNotification represents an active notification entry in the priority queue.
 type ActiveNotification struct {
 	Key       string
+	DesktopID uint32
 	RuleName  string
 	Urgency   string
 	R         uint8

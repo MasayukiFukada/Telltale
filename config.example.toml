@@ -29,6 +29,8 @@ path = ""
 enabled = true
 # Application names (exact match) to ignore from desktop notifications
 ignore_apps = ["Spotify"]
+# Bidirectional close sync: button ACK closes desktop popup, and closing popup clears lamp
+sync_close = true
 
 [quiet_hours]
 # Reduce brightness or suppress non-critical notifications during configured hours

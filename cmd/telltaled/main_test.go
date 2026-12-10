@@ -59,6 +59,28 @@ func (m *mockTransport) SetSendErr(err error) {
 func (m *mockTransport) Events() <-chan protocol.Event { return m.events }
 func (m *mockTransport) Close() error                 { return nil }
 
+type mockDesktopCloser struct {
+	mu        sync.Mutex
+	closedIDs []uint32
+}
+
+func (c *mockDesktopCloser) CloseNotification(_ context.Context, id uint32) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closedIDs = append(c.closedIDs, id)
+	return nil
+}
+
+func (c *mockDesktopCloser) Close() error { return nil }
+
+func (c *mockDesktopCloser) Snapshot() []uint32 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]uint32, len(c.closedIDs))
+	copy(out, c.closedIDs)
+	return out
+}
+
 func newTestDaemon(t *testing.T, tomlCfg string, initialNow time.Time) (*daemonState, *mockTransport, *time.Time) {
 	t.Helper()
 	cfg, err := ruleeval.ParseConfig([]byte(tomlCfg))
@@ -339,5 +361,119 @@ ttl_sec = 0
 
 	if len(trAsync.SentSnapshot()) == 0 {
 		t.Fatalf("expected async sender to transmit at least one frame")
+	}
+}
+
+func TestDaemonStateBidirectionalDesktopCloseSync(t *testing.T) {
+	const baseCfg = `
+[device]
+name = "Atom"
+brightness = 96
+
+[dbus]
+enabled = true
+sync_close = true
+
+[[rules]]
+name = "desktop-default"
+source = "dbus"
+color = "#2979FF"
+pattern = "solid"
+icon = "dot"
+priority = 20
+ttl_sec = 0
+`
+	now := time.Date(2026, 12, 10, 22, 30, 0, 0, time.UTC)
+	d, tr, _ := newTestDaemon(t, baseCfg, now)
+	closer := &mockDesktopCloser{}
+	d.desktopCloser = closer
+	ctx := context.Background()
+
+	// 1. D-Bus notification ID 42 -> BUTTON_SHORT closes desktop notification 42 and clears lamp
+	d.handleDesktopNotificationAt(ctx, dbusmonitor.DesktopNotification{ID: 42, AppName: "Slack", Urgency: "normal"}, now)
+	d.handleDeviceEventAt(ctx, protocol.Event{Type: protocol.EventButtonShort}, now)
+
+	if closed := closer.Snapshot(); len(closed) != 1 || closed[0] != 42 {
+		t.Fatalf("expected CloseNotification(42) on button short, got %v", closed)
+	}
+	sent := tr.SentSnapshot()
+	if len(sent) != 2 || sent[1].Opcode != protocol.OpcodeClear {
+		t.Fatalf("expected CLEAR after ack, got %+v", sent)
+	}
+
+	// 1b. Echoed NotificationClosed(42) right after ack must be a complete no-op
+	d.handleDesktopClosed(ctx, 42)
+	if len(closer.Snapshot()) != 1 || len(tr.SentSnapshot()) != 2 {
+		t.Fatalf("echoed NotificationClosed(42) caused extra work: closed=%v sent=%d", closer.Snapshot(), len(tr.SentSnapshot()))
+	}
+
+	// 2. ReplacesID removes superseded desktop notification ID without leaving stale entry
+	d.handleDesktopNotificationAt(ctx, dbusmonitor.DesktopNotification{ID: 10, AppName: "A"}, now)
+	d.handleDesktopNotificationAt(ctx, dbusmonitor.DesktopNotification{ID: 11, ReplacesID: 10, AppName: "A"}, now)
+	if d.queue.Len() != 1 {
+		t.Fatalf("expected ReplacesID to supersede old entry, len=%d", d.queue.Len())
+	}
+
+	// 3. IPC ActionClear and ActionClearAll trigger CloseNotification
+	d.handleIPCAt(ctx, notify.Request{Action: notify.ActionClear, Key: "dbus:11"}, now)
+	if closed := closer.Snapshot(); len(closed) != 2 || closed[1] != 11 {
+		t.Fatalf("expected CloseNotification(11) on IPC clear, got %v", closed)
+	}
+	d.handleDesktopNotificationAt(ctx, dbusmonitor.DesktopNotification{ID: 12, AppName: "B"}, now)
+	d.handleDesktopNotificationAt(ctx, dbusmonitor.DesktopNotification{ID: 13, AppName: "C"}, now)
+	d.handleIPCAt(ctx, notify.Request{Action: notify.ActionClearAll}, now)
+	if closed := closer.Snapshot(); len(closed) != 4 || closed[2] != 13 || closed[3] != 12 {
+		t.Fatalf("expected CloseNotification(13, 12) on IPC clear-all, got %v", closed)
+	}
+
+	// 4. Multiple D-Bus notifications -> BUTTON_LONG closes all IDs
+	d.handleDesktopNotificationAt(ctx, dbusmonitor.DesktopNotification{ID: 20, AppName: "D"}, now)
+	d.handleDesktopNotificationAt(ctx, dbusmonitor.DesktopNotification{ID: 21, AppName: "E"}, now)
+	d.handleDeviceEventAt(ctx, protocol.Event{Type: protocol.EventButtonLong}, now)
+	closed := closer.Snapshot()
+	if len(closed) != 6 || closed[4] != 21 || closed[5] != 20 {
+		t.Fatalf("expected CloseNotification for 21 and 20 on long press, got %v", closed)
+	}
+
+	// 5. NotificationClosed signal from desktop removes lamp notification without re-calling CloseNotification
+	d.handleDesktopNotificationAt(ctx, dbusmonitor.DesktopNotification{ID: 55, AppName: "Mail"}, now)
+	beforeClosed := len(closer.Snapshot())
+	d.handleDesktopClosed(ctx, 55)
+	if d.queue.Len() != 0 {
+		t.Fatalf("expected queue empty after desktop NotificationClosed, len=%d", d.queue.Len())
+	}
+	if len(closer.Snapshot()) != beforeClosed {
+		t.Fatalf("NotificationClosed must not re-trigger CloseNotification")
+	}
+	sent = tr.SentSnapshot()
+	if sent[len(sent)-1].Opcode != protocol.OpcodeClear {
+		t.Fatalf("expected CLEAR after desktop NotificationClosed, got %+v", sent)
+	}
+
+	// 4. sync_close = false disables CloseNotification on button ack
+	const noSyncCfg = `
+[device]
+name = "Atom"
+
+[dbus]
+enabled = true
+sync_close = false
+
+[[rules]]
+name = "desktop-default"
+source = "dbus"
+color = "#2979FF"
+pattern = "solid"
+icon = "dot"
+priority = 20
+ttl_sec = 0
+`
+	dNoSync, _, _ := newTestDaemon(t, noSyncCfg, now)
+	closerNoSync := &mockDesktopCloser{}
+	dNoSync.desktopCloser = closerNoSync
+	dNoSync.handleDesktopNotificationAt(ctx, dbusmonitor.DesktopNotification{ID: 77, AppName: "Mail"}, now)
+	dNoSync.handleDeviceEventAt(ctx, protocol.Event{Type: protocol.EventButtonShort}, now)
+	if len(closerNoSync.Snapshot()) != 0 {
+		t.Fatalf("expected no CloseNotification when sync_close = false, got %v", closerNoSync.Snapshot())
 	}
 }

@@ -29,7 +29,8 @@ func defaultConfig() Config {
 			HeartbeatSec:       30,
 		},
 		DBus: DBusConfig{
-			Enabled: true,
+			Enabled:   true,
+			SyncClose: true,
 		},
 		QuietHours: QuietHoursConfig{
 			Enabled:    false,
