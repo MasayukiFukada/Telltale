@@ -477,3 +477,62 @@ ttl_sec = 0
 		t.Fatalf("expected no CloseNotification when sync_close = false, got %v", closerNoSync.Snapshot())
 	}
 }
+
+func TestDaemonStateAsyncCloserWorker(t *testing.T) {
+	const cfgText = `
+[device]
+name = "Atom"
+
+[dbus]
+enabled = true
+sync_close = true
+
+[[rules]]
+name = "desktop-default"
+source = "dbus"
+color = "#2979FF"
+pattern = "solid"
+icon = "dot"
+priority = 20
+ttl_sec = 0
+`
+	now := time.Date(2026, 12, 10, 22, 50, 0, 0, time.UTC)
+	d, _, _ := newTestDaemon(t, cfgText, now)
+	d.syncInline = false
+	d.syncTrigger = make(chan struct{}, 1)
+	d.closeQueue = make(chan uint32, 16)
+	d.nowFn = time.Now
+
+	closer := &mockDesktopCloser{}
+	d.desktopCloser = closer
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		d.runSender(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		d.runCloser(ctx)
+	}()
+
+	d.handleDesktopNotification(ctx, dbusmonitor.DesktopNotification{ID: 77, AppName: "Slack", Urgency: "normal"})
+	d.handleDeviceEvent(ctx, protocol.Event{Type: protocol.EventButtonShort})
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if snap := closer.Snapshot(); len(snap) == 1 && snap[0] == 77 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	cancel()
+	wg.Wait()
+
+	if snap := closer.Snapshot(); len(snap) != 1 || snap[0] != 77 {
+		t.Fatalf("expected async runCloser to call CloseNotification(77), got %v", snap)
+	}
+}

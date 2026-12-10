@@ -93,13 +93,6 @@ func run() error {
 		defer bgWg.Done()
 		state.runSender(ctx)
 	}()
-	if state.desktopCloser != nil {
-		bgWg.Add(1)
-		go func() {
-			defer bgWg.Done()
-			state.runCloser(ctx)
-		}()
-	}
 
 	if bleTr != nil {
 		bgWg.Add(1)
@@ -116,6 +109,12 @@ func run() error {
 			closer := dbusmonitor.NewSessionCloser()
 			state.desktopCloser = closer
 			defer closer.Close()
+
+			bgWg.Add(1)
+			go func() {
+				defer bgWg.Done()
+				state.runCloser(ctx)
+			}()
 		}
 		var onClosed dbusmonitor.ClosedHandlerFunc
 		if cfg.DBus.SyncClose {
@@ -516,7 +515,9 @@ func (d *daemonState) closeOneDesktopNotification(ctx context.Context, id uint32
 	}
 	if err := d.desktopCloser.CloseNotification(ctx, id); err != nil {
 		d.logger.Warn("failed to close desktop notification", "desktop_id", id, "error", err)
+		return
 	}
+	d.logger.Info("closed desktop notification", "desktop_id", id)
 }
 
 func (d *daemonState) flushDisplay(ctx context.Context) {
