@@ -134,6 +134,7 @@ func (t *BlueZTransport) Run(ctx context.Context) error {
 	}()
 
 	backoff := t.opts.ReconnectInitial
+	consecutiveFails := 0
 	for {
 		if runCtx.Err() != nil {
 			return nil
@@ -144,16 +145,25 @@ func (t *BlueZTransport) Run(ctx context.Context) error {
 			return nil
 		}
 
-		if err != nil {
-			t.logger.Warn("ble link cycle ended", "error", err, "retry_in", backoff)
-		}
 		if wasReady {
+			consecutiveFails = 0
 			backoff = t.opts.ReconnectInitial
 			if backoff <= 0 {
 				backoff = time.Second
 			}
+			if err != nil {
+				t.logger.Warn("ble link cycle ended", "error", err, "retry_in", backoff)
+			}
 		} else {
+			consecutiveFails++
 			backoff = NextBackoff(backoff, t.opts.ReconnectInitial, t.opts.ReconnectMax)
+			if err != nil {
+				if consecutiveFails == 1 {
+					t.logger.Warn("ble device unreachable; retrying in background", "error", err, "retry_in", backoff)
+				} else {
+					t.logger.Debug("ble device still unreachable; retrying", "attempt", consecutiveFails, "error", err, "retry_in", backoff)
+				}
+			}
 		}
 
 		if !t.sleepContext(runCtx, backoff) {

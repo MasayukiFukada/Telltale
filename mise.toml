@@ -45,3 +45,14 @@ run = "pio run -d firmware -t upload"
 [tasks.fw-monitor]
 description = "Open serial monitor for Atom Matrix (115200 bps)"
 run = "pio device monitor -d firmware -b 115200"
+
+[tasks.install]
+description = "Build and install telltale/telltaled binaries into ~/.local/bin"
+run = '''
+set -eu
+mkdir -p bin
+go build -o bin/telltale ./cmd/telltale
+go build -o bin/telltaled ./cmd/telltaled
+install -Dm755 bin/telltale "$HOME/.local/bin/telltale"
+install -Dm755 bin/telltaled "$HOME/.local/bin/telltaled"
+'''
