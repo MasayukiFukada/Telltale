@@ -25,11 +25,16 @@ enum Opcode : uint8_t {
 };
 
 enum Pattern : uint8_t {
-    PATTERN_OFF        = 0x00,
-    PATTERN_SOLID      = 0x01,
-    PATTERN_BLINK_SLOW = 0x02,
-    PATTERN_BLINK_FAST = 0x03,
-    PATTERN_PULSE      = 0x04,
+    PATTERN_OFF            = 0x00,
+    PATTERN_SOLID          = 0x01,
+    PATTERN_BLINK_SLOW     = 0x02,
+    PATTERN_BLINK_FAST     = 0x03,
+    PATTERN_PULSE          = 0x04,
+    PATTERN_RIPPLE         = 0x05,
+    PATTERN_RAINBOW_RIPPLE = 0x06,
+    PATTERN_BOX_PULSE      = 0x07,
+    PATTERN_RAINBOW_BOX    = 0x08,
+    PATTERN_MAX            = PATTERN_RAINBOW_BOX,
 };
 
 enum Icon : uint8_t {
@@ -98,7 +103,7 @@ inline bool decodeCommandFrame(const uint8_t* buf, size_t len, CommandFrame& out
     out.g          = buf[5];
     out.b          = buf[6];
     out.brightness = clampBrightness(buf[7]);
-    out.pattern    = (buf[8] <= PATTERN_PULSE) ? buf[8] : static_cast<uint8_t>(PATTERN_SOLID);
+    out.pattern    = (buf[8] <= PATTERN_MAX) ? buf[8] : static_cast<uint8_t>(PATTERN_SOLID);
     out.icon_id    = (buf[9] < ICON_COUNT) ? buf[9] : static_cast<uint8_t>(ICON_FULL);
     out.ttl_sec    = (static_cast<uint16_t>(buf[10]) << 8) | static_cast<uint16_t>(buf[11]);
     errStatus      = STATUS_OK;

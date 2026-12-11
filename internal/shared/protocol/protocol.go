@@ -62,23 +62,31 @@ func (o Opcode) valid() bool {
 type Pattern uint8
 
 const (
-	PatternOff       Pattern = 0x00
-	PatternSolid     Pattern = 0x01
-	PatternBlinkSlow Pattern = 0x02
-	PatternBlinkFast Pattern = 0x03
-	PatternPulse     Pattern = 0x04
+	PatternOff           Pattern = 0x00
+	PatternSolid         Pattern = 0x01
+	PatternBlinkSlow     Pattern = 0x02
+	PatternBlinkFast     Pattern = 0x03
+	PatternPulse         Pattern = 0x04
+	PatternRipple        Pattern = 0x05
+	PatternRainbowRipple Pattern = 0x06
+	PatternBoxPulse      Pattern = 0x07
+	PatternRainbowBox    Pattern = 0x08
 )
 
 func (p Pattern) valid() bool {
-	return p <= PatternPulse
+	return p <= PatternRainbowBox
 }
 
 var patternNames = map[string]Pattern{
-	"off":        PatternOff,
-	"solid":      PatternSolid,
-	"blink_slow": PatternBlinkSlow,
-	"blink_fast": PatternBlinkFast,
-	"pulse":      PatternPulse,
+	"off":            PatternOff,
+	"solid":          PatternSolid,
+	"blink_slow":     PatternBlinkSlow,
+	"blink_fast":     PatternBlinkFast,
+	"pulse":          PatternPulse,
+	"ripple":         PatternRipple,
+	"rainbow_ripple": PatternRainbowRipple,
+	"box_pulse":      PatternBoxPulse,
+	"rainbow_box":    PatternRainbowBox,
 }
 
 // ParsePattern converts a configuration string to a Pattern value.

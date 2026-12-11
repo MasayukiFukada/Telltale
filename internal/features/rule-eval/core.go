@@ -214,6 +214,14 @@ func isExpired(item ActiveNotification, now time.Time) bool {
 	return !now.Before(expiresAt)
 }
 
+func isLampTimedOut(cfg Config, item ActiveNotification, now time.Time) bool {
+	if cfg.Device.LampTimeoutSec <= 0 {
+		return false
+	}
+	timeoutAt := item.UpdatedAt.Add(time.Duration(cfg.Device.LampTimeoutSec) * time.Second)
+	return !now.Before(timeoutAt)
+}
+
 func isItemEligible(cfg Config, item ActiveNotification, now time.Time) bool {
 	if isExpired(item, now) {
 		return false
@@ -246,6 +254,16 @@ func ResolveRenderCommand(cfg Config, q *Queue, now time.Time, seq uint16) proto
 	for _, item := range q.items {
 		if !isItemEligible(cfg, item, now) {
 			continue
+		}
+		if isLampTimedOut(cfg, item, now) {
+			return protocol.Command{
+				Opcode:     protocol.OpcodeSetState,
+				Seq:        seq,
+				Brightness: protocol.ClampBrightness(brightness),
+				Pattern:    protocol.PatternOff,
+				Icon:       protocol.IconFull,
+				TTLSec:     0,
+			}
 		}
 		return protocol.Command{
 			Opcode:     protocol.OpcodeSetState,

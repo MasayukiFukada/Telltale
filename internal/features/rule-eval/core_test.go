@@ -165,6 +165,7 @@ func TestResolveRenderCommandWithQuietHours(t *testing.T) {
 [device]
 name = "Atom"
 brightness = 250
+lamp_timeout_sec = 0
 
 [quiet_hours]
 enabled = true
@@ -242,5 +243,66 @@ brightness = 12
 	}
 	if cmdAfter := ResolveRenderCommand(cfg, q, nightTime, 6); cmdAfter.Opcode != protocol.OpcodeClear {
 		t.Fatalf("expected CLEAR after critical acked in mute mode, got %+v", cmdAfter)
+	}
+}
+
+func TestResolveRenderCommandLampTimeout(t *testing.T) {
+	cfgDefault, err := ParseConfig([]byte("[device]\nname = \"Atom\"\n"))
+	if err != nil {
+		t.Fatalf("ParseConfig default failed: %v", err)
+	}
+
+	q := NewQueue()
+	t0 := time.Date(2026, 12, 11, 23, 0, 0, 0, time.UTC)
+	q.Enqueue(ActiveNotification{
+		Key:       "n1",
+		DesktopID: 101,
+		Urgency:   "normal",
+		R:         0xFF,
+		G:         0xB8,
+		B:         0x00,
+		Pattern:   protocol.PatternBoxPulse,
+		Icon:      protocol.IconFull,
+		Priority:  50,
+		TTLSec:    0,
+		UpdatedAt: t0,
+	})
+
+	cmdBefore := ResolveRenderCommand(cfgDefault, q, t0.Add(20*time.Second-time.Millisecond), 1)
+	if cmdBefore.Opcode != protocol.OpcodeSetState || cmdBefore.Pattern != protocol.PatternBoxPulse {
+		t.Fatalf("expected active pattern before 20s timeout, got %+v", cmdBefore)
+	}
+
+	cmdAt := ResolveRenderCommand(cfgDefault, q, t0.Add(20*time.Second), 2)
+	if cmdAt.Opcode != protocol.OpcodeSetState || cmdAt.Pattern != protocol.PatternOff || cmdAt.TTLSec != 0 {
+		t.Fatalf("expected SET_STATE(PatternOff) at 20s timeout, got %+v", cmdAt)
+	}
+	if q.Len() != 1 {
+		t.Fatalf("expected unread queue item preserved after lamp timeout, len=%d", q.Len())
+	}
+
+	acked, ok := AckVisible(cfgDefault, q, t0.Add(25*time.Second))
+	if !ok || acked.Key != "n1" || acked.DesktopID != 101 || q.Len() != 0 {
+		t.Fatalf("expected AckVisible to succeed after lamp timeout, got (%+v, %v), len=%d", acked, ok, q.Len())
+	}
+
+	cfgInfinite, err := ParseConfig([]byte("[device]\nname = \"Atom\"\nlamp_timeout_sec = 0\n"))
+	if err != nil {
+		t.Fatalf("ParseConfig infinite failed: %v", err)
+	}
+	q.Enqueue(ActiveNotification{
+		Key:       "n2",
+		Urgency:   "normal",
+		R:         0x00,
+		G:         0xE6,
+		B:         0x76,
+		Pattern:   protocol.PatternRipple,
+		Icon:      protocol.IconFull,
+		Priority:  50,
+		UpdatedAt: t0,
+	})
+	cmdInfinite := ResolveRenderCommand(cfgInfinite, q, t0.Add(2*time.Hour), 3)
+	if cmdInfinite.Opcode != protocol.OpcodeSetState || cmdInfinite.Pattern != protocol.PatternRipple {
+		t.Fatalf("expected lamp_timeout_sec=0 to stay lit indefinitely, got %+v", cmdInfinite)
 	}
 }

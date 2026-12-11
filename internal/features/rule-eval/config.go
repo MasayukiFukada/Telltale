@@ -18,9 +18,10 @@ var macRegexp = regexp.MustCompile(`^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$`)
 func defaultConfig() Config {
 	return Config{
 		Device: DeviceConfig{
-			Name:       "Telltale-Atom",
-			Transport:  "ble",
-			Brightness: 96,
+			Name:           "Telltale-Atom",
+			Transport:      "ble",
+			Brightness:     96,
+			LampTimeoutSec: 20,
 		},
 		BLE: BLEConfig{
 			RequireBonding:     true,
@@ -160,6 +161,9 @@ func validateSections(cfg *Config) error {
 	}
 	if cfg.Device.Brightness < 0 || cfg.Device.Brightness > 255 {
 		return fmt.Errorf("config: device.brightness must be in [0, 255], got %d", cfg.Device.Brightness)
+	}
+	if cfg.Device.LampTimeoutSec < 0 || cfg.Device.LampTimeoutSec > 65535 {
+		return fmt.Errorf("config: device.lamp_timeout_sec must be in [0, 65535], got %d", cfg.Device.LampTimeoutSec)
 	}
 	if cfg.BLE.ReconnectInitialMs < 100 {
 		return fmt.Errorf("config: ble.reconnect_initial_ms must be >= 100, got %d", cfg.BLE.ReconnectInitialMs)

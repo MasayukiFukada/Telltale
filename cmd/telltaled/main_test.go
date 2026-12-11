@@ -536,3 +536,81 @@ ttl_sec = 0
 		t.Fatalf("expected async runCloser to call CloseNotification(77), got %v", snap)
 	}
 }
+
+func TestDaemonStateLampTimeoutKeepsDesktopToastClose(t *testing.T) {
+	const cfgText = `
+[device]
+name = "Atom"
+brightness = 96
+lamp_timeout_sec = 20
+
+[dbus]
+enabled = true
+sync_close = true
+
+[[rules]]
+name = "desktop-default"
+source = "dbus"
+color = "#2979FF"
+pattern = "box_pulse"
+icon = "full"
+priority = 20
+ttl_sec = 0
+`
+	t0 := time.Date(2026, 12, 11, 23, 15, 0, 0, time.UTC)
+	d, tr, clock := newTestDaemon(t, cfgText, t0)
+	closer := &mockDesktopCloser{}
+	d.desktopCloser = closer
+	ctx := context.Background()
+
+	// 1. Receive desktop notification ID=88 -> sends active SET_STATE
+	d.handleDesktopNotificationAt(ctx, dbusmonitor.DesktopNotification{ID: 88, AppName: "Slack", Urgency: "normal"}, *clock)
+	sent := tr.SentSnapshot()
+	if len(sent) != 1 || sent[0].Opcode != protocol.OpcodeSetState || sent[0].Pattern != protocol.PatternBoxPulse {
+		t.Fatalf("expected active SET_STATE on initial notification, sent=%+v", sent)
+	}
+
+	// 2. At 20s, handleTick sends SET_STATE(PATTERN_OFF) once and preserves queue item
+	*clock = t0.Add(20 * time.Second)
+	d.handleTick(ctx, *clock)
+	sent = tr.SentSnapshot()
+	if len(sent) != 2 || sent[1].Opcode != protocol.OpcodeSetState || sent[1].Pattern != protocol.PatternOff {
+		t.Fatalf("expected SET_STATE(PatternOff) at 20s timeout, sent=%+v", sent)
+	}
+	if d.queue.Len() != 1 {
+		t.Fatalf("expected queue to keep unread item after lamp timeout, len=%d", d.queue.Len())
+	}
+
+	// Subsequent tick must not re-send duplicate PatternOff frame
+	*clock = t0.Add(21 * time.Second)
+	d.handleTick(ctx, *clock)
+	if len(tr.SentSnapshot()) != 2 {
+		t.Fatalf("expected duplicate PatternOff frame suppressed, got sent=%d", len(tr.SentSnapshot()))
+	}
+
+	// 3. Button short press after lamp timeout still closes desktop notification 88 and sends CLEAR
+	d.handleDeviceEventAt(ctx, protocol.Event{Type: protocol.EventButtonShort}, *clock)
+	if closed := closer.Snapshot(); len(closed) != 1 || closed[0] != 88 {
+		t.Fatalf("expected CloseNotification(88) on button short after timeout, got %v", closed)
+	}
+	sent = tr.SentSnapshot()
+	if d.queue.Len() != 0 || len(sent) != 3 || sent[2].Opcode != protocol.OpcodeClear {
+		t.Fatalf("expected CLEAR after button short, len=%d sent=%+v", d.queue.Len(), sent)
+	}
+
+	// 4. Multiple notifications timed out -> button long press closes all desktop notifications and sends CLEAR
+	*clock = t0.Add(30 * time.Second)
+	d.handleDesktopNotificationAt(ctx, dbusmonitor.DesktopNotification{ID: 91, AppName: "A"}, *clock)
+	d.handleDesktopNotificationAt(ctx, dbusmonitor.DesktopNotification{ID: 92, AppName: "B"}, *clock)
+	*clock = t0.Add(50 * time.Second)
+	d.handleTick(ctx, *clock)
+	d.handleDeviceEventAt(ctx, protocol.Event{Type: protocol.EventButtonLong}, *clock)
+	closed := closer.Snapshot()
+	if len(closed) != 3 || closed[1] != 92 || closed[2] != 91 {
+		t.Fatalf("expected CloseNotification(92, 91) on button long after timeout, got %v", closed)
+	}
+	sent = tr.SentSnapshot()
+	if d.queue.Len() != 0 || sent[len(sent)-1].Opcode != protocol.OpcodeClear {
+		t.Fatalf("expected CLEAR after button long, len=%d sent=%+v", d.queue.Len(), sent)
+	}
+}

@@ -21,6 +21,9 @@ func TestLoadExampleConfig(t *testing.T) {
 	if cfg.Device.Brightness != 96 {
 		t.Fatalf("device.brightness = %d, want 96", cfg.Device.Brightness)
 	}
+	if cfg.Device.LampTimeoutSec != 20 {
+		t.Fatalf("device.lamp_timeout_sec = %d, want 20", cfg.Device.LampTimeoutSec)
+	}
 	if !cfg.BLE.RequireBonding {
 		t.Fatalf("ble.require_bonding = false, want true")
 	}
@@ -105,8 +108,16 @@ name = "Atom-1"
 	if err != nil {
 		t.Fatalf("ParseConfig minimal failed: %v", err)
 	}
-	if cfg.Device.Transport != "ble" || cfg.Device.Brightness != 96 || !cfg.BLE.RequireBonding || !cfg.DBus.SyncClose {
+	if cfg.Device.Transport != "ble" || cfg.Device.Brightness != 96 || cfg.Device.LampTimeoutSec != 20 || !cfg.BLE.RequireBonding || !cfg.DBus.SyncClose {
 		t.Fatalf("unexpected defaults: %+v", cfg)
+	}
+
+	lampZero, err := ParseConfig([]byte("[device]\nname = \"Atom\"\nlamp_timeout_sec = 0\n"))
+	if err != nil {
+		t.Fatalf("ParseConfig lamp_timeout_sec=0 failed: %v", err)
+	}
+	if lampZero.Device.LampTimeoutSec != 0 {
+		t.Fatalf("expected device.lamp_timeout_sec = 0 when explicitly configured, got %d", lampZero.Device.LampTimeoutSec)
 	}
 
 	syncFalse, err := ParseConfig([]byte("[device]\nname = \"Atom\"\n[dbus]\nsync_close = false\n"))
@@ -152,6 +163,14 @@ name = "Atom-1"
 		{
 			name: "brightness_negative",
 			toml: "[device]\nbrightness = -1\n",
+		},
+		{
+			name: "lamp_timeout_negative",
+			toml: "[device]\nlamp_timeout_sec = -1\n",
+		},
+		{
+			name: "lamp_timeout_overflow",
+			toml: "[device]\nlamp_timeout_sec = 65536\n",
 		},
 		{
 			name: "ble_initial_too_small",
@@ -264,5 +283,70 @@ func TestLoadConfigFileMissing(t *testing.T) {
 	_, err := LoadConfigFile(filepath.Join(t.TempDir(), "does-not-exist.toml"))
 	if !os.IsNotExist(err) {
 		t.Fatalf("expected not-exist error, got %v", err)
+	}
+}
+
+func TestParseConfigNewSquarePatterns(t *testing.T) {
+	tomlData := []byte(`
+[device]
+name = "Telltale-Atom"
+
+[[rules]]
+name = "r-ripple"
+source = "cli"
+event = "ev.ripple"
+color = "#00B8D4"
+pattern = "ripple"
+icon = "full"
+priority = 10
+ttl_sec = 0
+
+[[rules]]
+name = "r-rainbow-ripple"
+source = "cli"
+event = "ev.rainbow_ripple"
+color = "#FFFFFF"
+pattern = "rainbow_ripple"
+icon = "full"
+priority = 10
+ttl_sec = 0
+
+[[rules]]
+name = "r-box-pulse"
+source = "cli"
+event = "ev.box_pulse"
+color = "#FFB800"
+pattern = "box_pulse"
+icon = "full"
+priority = 10
+ttl_sec = 0
+
+[[rules]]
+name = "r-rainbow-box"
+source = "cli"
+event = "ev.rainbow_box"
+color = "#FFFFFF"
+pattern = "rainbow_box"
+icon = "full"
+priority = 10
+ttl_sec = 0
+`)
+	cfg, err := ParseConfig(tomlData)
+	if err != nil {
+		t.Fatalf("ParseConfig failed: %v", err)
+	}
+	wantPatterns := []protocol.Pattern{
+		protocol.PatternRipple,
+		protocol.PatternRainbowRipple,
+		protocol.PatternBoxPulse,
+		protocol.PatternRainbowBox,
+	}
+	if len(cfg.CompiledRules) != len(wantPatterns) {
+		t.Fatalf("compiled rules count = %d, want %d", len(cfg.CompiledRules), len(wantPatterns))
+	}
+	for i, want := range wantPatterns {
+		if cfg.CompiledRules[i].ParsedPattern != want {
+			t.Fatalf("rule[%d] ParsedPattern = %v, want %v", i, cfg.CompiledRules[i].ParsedPattern, want)
+		}
 	}
 }

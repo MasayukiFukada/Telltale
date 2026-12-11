@@ -22,10 +22,11 @@ type Config struct {
 
 // DeviceConfig configures the target Atom Matrix device and brightness.
 type DeviceConfig struct {
-	Name       string `toml:"name"`
-	MAC        string `toml:"mac"`
-	Transport  string `toml:"transport"`
-	Brightness int    `toml:"brightness"`
+	Name           string `toml:"name"`
+	MAC            string `toml:"mac"`
+	Transport      string `toml:"transport"`
+	Brightness     int    `toml:"brightness"`
+	LampTimeoutSec int    `toml:"lamp_timeout_sec"`
 }
 
 // BLEConfig configures BLE bonding, reconnection backoff, and heartbeat.

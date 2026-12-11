@@ -12,7 +12,15 @@ constexpr uint8_t NUM_LEDS = 25;
 constexpr uint32_t DEBOUNCE_MS = 20;
 constexpr uint32_t LONG_PRESS_MS = 800;
 constexpr uint32_t LED_REFRESH_MS = 20;
+constexpr uint32_t DISCONNECTED_STEP_MS = 250;
 constexpr size_t RX_QUEUE_CAP = 8;
+
+constexpr uint8_t PERIMETER_INDICES[16] = {
+    0, 1, 2, 3, 4,
+    9, 14, 19, 24,
+    23, 22, 21, 20,
+    15, 10, 5,
+};
 
 struct RawRxPacket {
     uint8_t data[32];
@@ -21,6 +29,7 @@ struct RawRxPacket {
 
 struct RenderState {
     bool     active = false;
+    bool     hasPending = false;
     uint8_t  r = 0;
     uint8_t  g = 0;
     uint8_t  b = 0;
@@ -56,11 +65,15 @@ struct PreviewPreset {
 };
 
 constexpr PreviewPreset PREVIEW_PRESETS[] = {
-    {0xFF, 0xB8, 0x00, telltale::PATTERN_PULSE,      telltale::ICON_QUESTION}, // ai.waiting
-    {0xFF, 0x2A, 0x2A, telltale::PATTERN_BLINK_FAST, telltale::ICON_CROSS},    // ai.error
-    {0x00, 0xE6, 0x76, telltale::PATTERN_SOLID,      telltale::ICON_CHECK},    // ai.done
-    {0x00, 0xB8, 0xD4, telltale::PATTERN_BLINK_SLOW, telltale::ICON_MAIL},     // chat-apps
-    {0xFF, 0x00, 0xAA, telltale::PATTERN_BLINK_FAST, telltale::ICON_ALERT},    // desktop-critical
+    {0x00, 0xB8, 0xD4, telltale::PATTERN_RIPPLE,         telltale::ICON_FULL},     // ripple (cyan)
+    {0xFF, 0xFF, 0xFF, telltale::PATTERN_RAINBOW_RIPPLE, telltale::ICON_FULL},     // rainbow_ripple
+    {0xFF, 0xB8, 0x00, telltale::PATTERN_BOX_PULSE,      telltale::ICON_FULL},     // box_pulse (amber)
+    {0xFF, 0xFF, 0xFF, telltale::PATTERN_RAINBOW_BOX,    telltale::ICON_FULL},     // rainbow_box
+    {0xFF, 0xB8, 0x00, telltale::PATTERN_PULSE,          telltale::ICON_QUESTION}, // ai.waiting
+    {0xFF, 0x2A, 0x2A, telltale::PATTERN_BLINK_FAST,     telltale::ICON_CROSS},    // ai.error
+    {0x00, 0xE6, 0x76, telltale::PATTERN_SOLID,          telltale::ICON_CHECK},    // ai.done
+    {0x00, 0xB8, 0xD4, telltale::PATTERN_BLINK_SLOW,     telltale::ICON_MAIL},     // chat-apps
+    {0xFF, 0x00, 0xAA, telltale::PATTERN_BLINK_FAST,     telltale::ICON_ALERT},    // desktop-critical
 };
 constexpr size_t PREVIEW_COUNT = sizeof(PREVIEW_PRESETS) / sizeof(PREVIEW_PRESETS[0]);
 
@@ -165,22 +178,124 @@ uint8_t computePatternScale(uint8_t pattern, uint32_t nowMs) {
     }
 }
 
+uint8_t squareRingOfIndex(uint8_t idx) {
+    uint8_t x = idx % 5;
+    uint8_t y = idx / 5;
+    uint8_t dx = (x >= 2) ? (x - 2) : (2 - x);
+    uint8_t dy = (y >= 2) ? (y - 2) : (2 - y);
+    return (dx > dy) ? dx : dy;
+}
+
+void renderSquareRings(const uint8_t ringScales[3], uint8_t r, uint8_t g, uint8_t b,
+                       bool rainbow, uint8_t hueStep, uint8_t brightness, uint32_t nowMs) {
+    FastLED.setBrightness(brightness);
+    uint8_t baseHue = static_cast<uint8_t>((nowMs / 20) & 0xFF);
+    for (uint8_t i = 0; i < NUM_LEDS; i++) {
+        uint8_t ring = squareRingOfIndex(i);
+        uint8_t layerScale = ringScales[ring];
+        if (layerScale == 0) {
+            g_leds[i] = CRGB::Black;
+        } else if (rainbow) {
+            g_leds[i] = CHSV(static_cast<uint8_t>(baseHue + ring * hueStep), 255, layerScale);
+        } else {
+            CRGB c(r, g, b);
+            c.nscale8(layerScale);
+            g_leds[i] = c;
+        }
+    }
+    FastLED.show();
+}
+
+void drawSquareRippleFrame(uint8_t r, uint8_t g, uint8_t b, bool rainbow, uint8_t brightness, uint32_t nowMs) {
+    uint8_t phase = static_cast<uint8_t>((nowMs / 8) & 0xFF);
+    uint8_t wave = sin8(phase);
+    int16_t pos = (static_cast<int16_t>(wave) * 200) / 255;
+
+    uint8_t ringScales[3] = {0, 0, 0};
+    for (uint8_t ring = 0; ring < 3; ring++) {
+        int16_t ringPos = static_cast<int16_t>(ring) * 100;
+        int16_t diff = pos - ringPos;
+        int16_t dist = (diff >= 0) ? diff : -diff;
+        if (dist < 110) {
+            uint8_t raw = static_cast<uint8_t>(((110 - dist) * 255) / 110);
+            ringScales[ring] = static_cast<uint8_t>((static_cast<uint16_t>(raw) * raw) / 255);
+        }
+    }
+    renderSquareRings(ringScales, r, g, b, rainbow, 36, brightness, nowMs);
+}
+
+uint8_t computeSmoothLayerScale(int16_t value, int16_t start, int16_t end) {
+    if (value <= start) {
+        return 0;
+    }
+    if (value >= end) {
+        return 255;
+    }
+    uint8_t raw = static_cast<uint8_t>(((value - start) * 255) / (end - start));
+    return static_cast<uint8_t>((static_cast<uint16_t>(raw) * raw) / 255);
+}
+
+void drawBoxPulseFrame(uint8_t r, uint8_t g, uint8_t b, bool rainbow, uint8_t brightness, uint32_t nowMs) {
+    uint8_t phase = static_cast<uint8_t>((nowMs / 8) & 0xFF);
+    uint8_t wave = sin8(phase);
+
+    uint8_t ringScales[3] = {
+        computeSmoothLayerScale(wave, 40, 100),
+        computeSmoothLayerScale(wave, 100, 170),
+        computeSmoothLayerScale(wave, 170, 240),
+    };
+
+    renderSquareRings(ringScales, r, g, b, rainbow, 28, brightness, nowMs);
+}
+
+void drawPatternFrame(uint8_t r, uint8_t g, uint8_t b, uint8_t pattern, uint8_t iconId, uint8_t brightness, uint32_t nowMs) {
+    switch (pattern) {
+        case telltale::PATTERN_RIPPLE:
+            drawSquareRippleFrame(r, g, b, false, brightness, nowMs);
+            return;
+        case telltale::PATTERN_RAINBOW_RIPPLE:
+            drawSquareRippleFrame(r, g, b, true, brightness, nowMs);
+            return;
+        case telltale::PATTERN_BOX_PULSE:
+            drawBoxPulseFrame(r, g, b, false, brightness, nowMs);
+            return;
+        case telltale::PATTERN_RAINBOW_BOX:
+            drawBoxPulseFrame(r, g, b, true, brightness, nowMs);
+            return;
+        default: {
+            uint8_t scale = computePatternScale(pattern, nowMs);
+            drawIconFrame(r, g, b, iconId, scale, brightness);
+            return;
+        }
+    }
+}
+
 void applyCommand(const telltale::CommandFrame& cmd, uint32_t nowMs) {
     switch (cmd.opcode) {
         case telltale::OPCODE_SET_STATE:
+            g_previewIndex = 0;
+            g_renderState.hasPending = true;
             g_renderState.active = (cmd.pattern != telltale::PATTERN_OFF);
-            g_renderState.r = cmd.r;
-            g_renderState.g = cmd.g;
-            g_renderState.b = cmd.b;
-            g_renderState.brightness = cmd.brightness;
             g_renderState.pattern = cmd.pattern;
-            g_renderState.iconId = cmd.icon_id;
-            g_renderState.ttlSec = cmd.ttl_sec;
-            g_renderState.updatedAtMs = nowMs;
+            if (cmd.brightness > 0) {
+                g_renderState.brightness = cmd.brightness;
+            }
+            if (g_renderState.active) {
+                g_renderState.r = cmd.r;
+                g_renderState.g = cmd.g;
+                g_renderState.b = cmd.b;
+                g_renderState.iconId = cmd.icon_id;
+                g_renderState.ttlSec = cmd.ttl_sec;
+                g_renderState.updatedAtMs = nowMs;
+            } else {
+                g_renderState.ttlSec = 0;
+            }
             sendEventNotify(telltale::EVENT_ACK_CMD, cmd.seq, telltale::STATUS_OK);
             break;
 
         case telltale::OPCODE_CLEAR:
+            g_previewIndex = 0;
+            g_renderState.hasPending = false;
             g_renderState.active = false;
             g_renderState.pattern = telltale::PATTERN_OFF;
             g_renderState.ttlSec = 0;
@@ -214,12 +329,14 @@ void processPendingBleEvents(uint32_t nowMs) {
 
     if (connectedEvt) {
         g_previewIndex = 0;
+        g_renderState.hasPending = false;
         g_renderState.active = false;
         g_renderState.pattern = telltale::PATTERN_OFF;
         Serial.println("[BLE] Connected");
     }
     if (disconnectedEvt) {
         g_previewIndex = 0;
+        g_renderState.hasPending = false;
         g_renderState.active = false;
         g_renderState.pattern = telltale::PATTERN_OFF;
         Serial.println("[BLE] Disconnected, advertising restarted");
@@ -274,7 +391,11 @@ void handleButton(uint32_t nowMs) {
             longFired = false;
         } else if (!longFired) {
             if (g_bleConnected) {
-                sendEventNotify(telltale::EVENT_BUTTON_SHORT, 0, telltale::STATUS_OK);
+                if (g_previewIndex > 0) {
+                    g_previewIndex = (g_previewIndex + 1) % (PREVIEW_COUNT + 1);
+                } else if (g_renderState.active || g_renderState.hasPending) {
+                    sendEventNotify(telltale::EVENT_BUTTON_SHORT, 0, telltale::STATUS_OK);
+                }
             } else {
                 g_previewIndex = (g_previewIndex + 1) % (PREVIEW_COUNT + 1);
             }
@@ -285,11 +406,17 @@ void handleButton(uint32_t nowMs) {
     if (stablePressed && !longFired && (nowMs - pressStartMs) >= LONG_PRESS_MS) {
         longFired = true;
         if (g_bleConnected) {
-            sendEventNotify(telltale::EVENT_BUTTON_LONG, 0, telltale::STATUS_OK);
+            if (g_renderState.active || g_renderState.hasPending) {
+                sendEventNotify(telltale::EVENT_BUTTON_LONG, 0, telltale::STATUS_OK);
+            } else if (g_previewIndex > 0) {
+                g_previewIndex = 0;
+            } else {
+                g_previewIndex = 1;
+            }
         } else {
             g_previewIndex = 0;
         }
-        Serial.printf("[BTN] long press (ble=%d)\n", g_bleConnected ? 1 : 0);
+        Serial.printf("[BTN] long press (ble=%d preview=%u)\n", g_bleConnected ? 1 : 0, g_previewIndex);
     }
 }
 
@@ -299,33 +426,38 @@ void updateLeds(uint32_t nowMs) {
             uint32_t ttlMs = static_cast<uint32_t>(g_renderState.ttlSec) * 1000UL;
             if ((nowMs - g_renderState.updatedAtMs) >= ttlMs) {
                 g_renderState.active = false;
+                g_renderState.hasPending = false;
                 g_renderState.pattern = telltale::PATTERN_OFF;
             }
         }
 
         if (!g_renderState.active || g_renderState.pattern == telltale::PATTERN_OFF) {
+            if (g_previewIndex > 0 && g_previewIndex <= PREVIEW_COUNT) {
+                const PreviewPreset& p = PREVIEW_PRESETS[g_previewIndex - 1];
+                uint8_t previewBrightness = (g_renderState.brightness > 0) ? g_renderState.brightness : telltale::DEFAULT_BRIGHTNESS;
+                drawPatternFrame(p.r, p.g, p.b, p.pattern, p.icon, previewBrightness, nowMs);
+                return;
+            }
             clearMatrix();
             return;
         }
-        uint8_t scale = computePatternScale(g_renderState.pattern, nowMs);
-        drawIconFrame(g_renderState.r, g_renderState.g, g_renderState.b,
-                      g_renderState.iconId, scale, g_renderState.brightness);
+        g_previewIndex = 0;
+        drawPatternFrame(g_renderState.r, g_renderState.g, g_renderState.b,
+                         g_renderState.pattern, g_renderState.iconId, g_renderState.brightness, nowMs);
         return;
     }
 
     // Disconnected mode: local preview cycle if selected, otherwise slow red corner dot
     if (g_previewIndex > 0 && g_previewIndex <= PREVIEW_COUNT) {
         const PreviewPreset& p = PREVIEW_PRESETS[g_previewIndex - 1];
-        uint8_t scale = computePatternScale(p.pattern, nowMs);
-        drawIconFrame(p.r, p.g, p.b, p.icon, scale, telltale::DEFAULT_BRIGHTNESS);
+        drawPatternFrame(p.r, p.g, p.b, p.pattern, p.icon, telltale::DEFAULT_BRIGHTNESS, nowMs);
         return;
     }
 
     fill_solid(g_leds, NUM_LEDS, CRGB::Black);
     FastLED.setBrightness(telltale::DEFAULT_BRIGHTNESS);
-    if ((nowMs % 1600) < 400) {
-        g_leds[0] = CRGB(180, 0, 0);
-    }
+    uint8_t step = static_cast<uint8_t>((nowMs / DISCONNECTED_STEP_MS) % 16);
+    g_leds[PERIMETER_INDICES[step]] = CRGB(180, 0, 0);
     FastLED.show();
 }
 

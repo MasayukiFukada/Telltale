@@ -1,13 +1,13 @@
 # Telltale 設定ファイル仕様書
 
 - **対象ファイル**: `config.toml`（テンプレート: [config.example.toml](../../config.example.toml)）
-- **基準日**: 2026-12-09
+- **基準日**: 2026-12-11
 
 ---
 
 ## 1. 設定ファイルの探索順
 
-`telltaled` は以下の優先順位で設定ファイルを読み込む予定である。
+`telltaled` は以下の優先順位で設定ファイルを読み込む。
 
 1. コマンドライン引数 `--config <path>` で明示されたパス
 2. `$XDG_CONFIG_HOME/telltale/config.toml`
@@ -27,6 +27,7 @@
 | `mac` | `string` | `""` | 対象デバイスの BLE MAC アドレス（例: `"AA:BB:CC:DD:EE:FF"`）。空文字の場合は `name` で検索。 |
 | `transport` | `string` | `"ble"` | 使用する通信方式。v1 では `"ble"` のみ許可。 |
 | `brightness` | `int` | `96` | 通常時の LED 輝度 (`0`–`255`)。範囲外は設定エラー。ファームウェア側で最大 `204`（80%）にクランプ＋`300mA` 電力制限される。 |
+| `lamp_timeout_sec` | `int` | `20` | 通知受信後に LED ランプのみ自動消灯するまでの秒数（`0`–`65535`、`0` で無期限）。消灯後も未読キューとデスクトップ通知閉じ同期（`sync_close`）は維持される。 |
 
 ### 2.2 `[ble]`
 
@@ -74,10 +75,10 @@
 | `summary_regex` | `string` | 任意 | 通知タイトル／サマリーへ照合する正規表現。 |
 | `urgency` | `string` | 任意 | `source = "dbus"` 時の緊急度（`"low"`, `"normal"`, `"critical"`）。 |
 | `color` | `string` | 必須 | `#RRGGBB` 形式の 16 進カラーコード。 |
-| `pattern` | `string` | 必須 | `"off"`, `"solid"`, `"blink_slow"`, `"blink_fast"`, `"pulse"` のいずれか。 |
+| `pattern` | `string` | 必須 | `"off"`, `"solid"`, `"blink_slow"`, `"blink_fast"`, `"pulse"`, `"ripple"`, `"rainbow_ripple"`, `"box_pulse"`, `"rainbow_box"` のいずれか。 |
 | `icon` | `string` | 必須 | `"full"`, `"dot"`, `"check"`, `"cross"`, `"question"`, `"alert"`, `"mail"` のいずれか。 |
 | `priority` | `int` | 必須 | 表示優先度（大きいほど優先）。 |
-| `ttl_sec` | `int` | 必須 | 自動消灯までの秒数（`>= 0`、`0` は無期限）。 |
+| `ttl_sec` | `int` | 必須 | 通知エントリの自動失効（キュー削除）までの秒数（`>= 0`、`0` は無期限）。LED ランプのみの自動消灯は `device.lamp_timeout_sec` で制御する。 |
 
 ---
 

@@ -426,7 +426,7 @@ func (d *daemonState) handleTick(ctx context.Context, now time.Time) {
 	if purged {
 		d.logger.Info("expired notifications purged", "active_count", d.queue.Len())
 	}
-	needSync := purged || d.cfg.QuietHours.Enabled
+	needSync := purged || d.cfg.QuietHours.Enabled || (d.cfg.Device.LampTimeoutSec > 0 && d.queue.Len() > 0)
 	d.mu.Unlock()
 
 	if needSync {

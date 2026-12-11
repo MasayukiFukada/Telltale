@@ -260,11 +260,15 @@ func TestParseHexColor(t *testing.T) {
 
 func TestParsePatternAndIcon(t *testing.T) {
 	patterns := map[string]Pattern{
-		"off":        PatternOff,
-		"solid":      PatternSolid,
-		"blink_slow": PatternBlinkSlow,
-		"blink_fast": PatternBlinkFast,
-		"pulse":      PatternPulse,
+		"off":            PatternOff,
+		"solid":          PatternSolid,
+		"blink_slow":     PatternBlinkSlow,
+		"blink_fast":     PatternBlinkFast,
+		"pulse":          PatternPulse,
+		"ripple":         PatternRipple,
+		"rainbow_ripple": PatternRainbowRipple,
+		"box_pulse":      PatternBoxPulse,
+		"rainbow_box":    PatternRainbowBox,
 	}
 	for k, want := range patterns {
 		got, err := ParsePattern(k)
@@ -293,6 +297,47 @@ func TestParsePatternAndIcon(t *testing.T) {
 	}
 	if _, err := ParseIcon("star"); !errors.Is(err, ErrUnknownIcon) {
 		t.Fatalf("expected ErrUnknownIcon, got %v", err)
+	}
+}
+
+func TestEncodeDecodeNewSquarePatterns(t *testing.T) {
+	patterns := []Pattern{
+		PatternRipple,
+		PatternRainbowRipple,
+		PatternBoxPulse,
+		PatternRainbowBox,
+	}
+	for _, pat := range patterns {
+		cmd := Command{
+			Opcode:     OpcodeSetState,
+			Seq:        42,
+			R:          0x00,
+			G:          0xB8,
+			B:          0xD4,
+			Brightness: 96,
+			Pattern:    pat,
+			Icon:       IconFull,
+			TTLSec:     10,
+		}
+		frame, err := EncodeCommand(cmd)
+		if err != nil {
+			t.Fatalf("EncodeCommand(%v) failed: %v", pat, err)
+		}
+		got, err := DecodeCommand(frame[:])
+		if err != nil {
+			t.Fatalf("DecodeCommand(%v) failed: %v", pat, err)
+		}
+		if got != cmd {
+			t.Fatalf("roundtrip mismatch for %v: got %+v, want %+v", pat, got, cmd)
+		}
+	}
+
+	if _, err := EncodeCommand(Command{Opcode: OpcodeSetState, Pattern: Pattern(0x09)}); !errors.Is(err, ErrUnknownPattern) {
+		t.Fatalf("expected ErrUnknownPattern for 0x09 on encode, got %v", err)
+	}
+	outOfRange := []byte{VersionV1, byte(OpcodeSetState), 0, 1, 0, 0, 0, 0, 0x09, 0, 0, 0}
+	if _, err := DecodeCommand(outOfRange); !errors.Is(err, ErrUnknownPattern) {
+		t.Fatalf("expected ErrUnknownPattern for 0x09 on decode, got %v", err)
 	}
 }
 
